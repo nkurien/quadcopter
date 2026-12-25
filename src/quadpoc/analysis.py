@@ -16,12 +16,22 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+from scipy import signal
 from scipy.linalg import solve_continuous_are
 from scipy.optimize import brentq
 
+from quadpoc.attitude import quat_to_euler, quat_to_R
 from quadpoc.controllers import PID, PIDConfig
 from quadpoc.params import Params, load_params
-from quadpoc.sim import RunArchive, get_git_revision, load_archive, run_one_axis, save_archive
+from quadpoc.sim import (
+    RunArchive,
+    get_git_revision,
+    load_archive,
+    run_one_axis,
+    run_scenario_s1,
+    run_scenario_s2,
+    save_archive,
+)
 
 
 @dataclass(frozen=True)
@@ -42,6 +52,97 @@ class BodeMargins:
     pm_deg: float | None
     wpc: float | None
     gm_db: float | None
+
+
+@dataclass(frozen=True)
+class StepMetrics:
+    """Measured or predicted step-response metrics."""
+
+    overshoot: float
+    settling_time_2pct: float
+    final_value: float
+
+
+def measure_step_metrics(
+    t: np.ndarray,
+    y: np.ndarray,
+    target: float,
+    *,
+    t_step: float = 0.0,
+    band: float = 0.02,
+) -> StepMetrics:
+    """Measure overshoot fraction and settling time (within ``band`` of target) after ``t_step``."""
+    if target == 0.0:
+        raise ValueError("target must be non-zero to compute relative overshoot and settling")
+    mask = t >= t_step
+    t_s = np.asarray(t[mask], dtype=np.float64) - t_step
+    y_s = np.asarray(y[mask], dtype=np.float64)
+
+    sign = 1.0 if target > 0.0 else -1.0
+    mag = abs(target)
+    peak = float(np.max(sign * y_s))
+    overshoot = (peak - mag) / mag
+
+    outside = np.where(np.abs(y_s - target) > band * mag)[0]
+    if outside.size == 0:
+        ts = 0.0
+    elif int(outside[-1]) + 1 < t_s.size:
+        ts = float(t_s[int(outside[-1]) + 1])
+    else:
+        ts = math.inf
+
+    return StepMetrics(overshoot=overshoot, settling_time_2pct=ts, final_value=float(y_s[-1]))
+
+
+def predict_roll_step_linear(
+    params: Params,
+    *,
+    t_end: float = 1.5,
+    n_points: int = 3001,
+    include_rate_integrator: bool = False,
+    latency_s: float | None = None,
+) -> tuple[np.ndarray, np.ndarray, StepMetrics]:
+    """Predict unit roll step response from the linear inner+outer loop with lag and delay.
+
+    Models the cascaded roll loop (ch09_tuning.tex):
+        rate plant: 1 / (J_xx s (tau_m s + 1)) * Pade(T_d)
+        rate ctrl:  K_omega (+ K_i_omega / s if ``include_rate_integrator``)
+        att ctrl:   K_phi / s
+    """
+    veh = params.vehicle
+    gains = params.gains
+    j_xx = veh.j_xx
+    tau_m = veh.tau_m
+    td = params.rates.latency_s if latency_s is None else float(latency_s)
+    kw = gains.rate.kp[0]
+    kiw = gains.rate.ki[0] if include_rate_integrator else 0.0
+    k_phi = gains.attitude.kp[0]
+
+    # (2, 2) Pade approximation for exp(-s * T_d)
+    if td > 0.0:
+        num_d = np.array([td**2 / 12.0, -td / 2.0, 1.0], dtype=np.float64)
+        den_d = np.array([td**2 / 12.0, td / 2.0, 1.0], dtype=np.float64)
+    else:
+        num_d = np.array([1.0], dtype=np.float64)
+        den_d = np.array([1.0], dtype=np.float64)
+
+    den_plant = np.polymul(np.array([j_xx * tau_m, j_xx, 0.0], dtype=np.float64), den_d)
+    num_ctrl = np.array([kw, kiw], dtype=np.float64) if kiw > 0.0 else np.array([kw])
+    den_ctrl = np.array([1.0, 0.0], dtype=np.float64) if kiw > 0.0 else np.array([1.0])
+
+    num_l_in = np.polymul(num_ctrl, num_d)
+    den_l_in = np.polymul(den_ctrl, den_plant)
+    den_cl_in = np.polyadd(den_l_in, num_l_in)
+
+    num_l_out = k_phi * num_l_in
+    den_l_out = np.polymul(np.array([1.0, 0.0], dtype=np.float64), den_cl_in)
+    den_cl_out = np.polyadd(den_l_out, num_l_out)
+
+    sys = signal.TransferFunction(num_l_out, den_cl_out)
+    tt = np.linspace(0.0, t_end, n_points)
+    t_out, y_out = signal.step(sys, T=tt)
+    metrics = measure_step_metrics(t_out, y_out, target=1.0)
+    return t_out, y_out, metrics
 
 
 def second_order_metrics(kp: float, kd: float, b: float = 0.0) -> SecondOrderMetrics:
@@ -507,6 +608,170 @@ def reproduce_m0_figures(
         "fig_windup": fig_wu,
         "fig_bode": fig_bode,
         "log_dir": log_dir,
+    }
+
+
+def plot_attitude_step_from_log(
+    log_path: Path | str,
+    out_path: Path | str,
+) -> Path:
+    """Plot roll/pitch/yaw response and body rates strictly from a 6-DOF RunArchive."""
+    plt = _configure_matplotlib()
+    blue, orange, aqua, gray = "#2a78d6", "#eb6834", "#1baf7a", "#898781"
+
+    arch = load_archive(log_path)
+    t = arch.series["t"]
+    euler_deg = np.degrees(np.array([quat_to_euler(q) for q in arch.series["q"]]))
+    ref_deg = np.degrees(np.array([quat_to_euler(q) for q in arch.series["q_ref"]]))
+    omega_deg = np.degrees(arch.series["omega"])
+
+    fig, ax = plt.subplots(2, 1, figsize=(6.3, 4.0), sharex=True)
+    for idx, (name, color) in enumerate([("roll", blue), ("pitch", orange), ("yaw", aqua)]):
+        ax[0].plot(t, euler_deg[:, idx], color=color, label=name)
+    ax[0].plot(t, ref_deg[:, 0], color=gray, lw=1.0, ls=":", label="roll ref")
+    ax[0].set_ylabel("angle (deg)")
+    ax[0].legend(frameon=False, ncol=4, loc="lower right")
+
+    for idx, (name, color) in enumerate([("p", blue), ("q", orange), ("r", aqua)]):
+        ax[1].plot(t, omega_deg[:, idx], color=color, label=name)
+    ax[1].set_ylabel("body rate (deg/s)")
+    ax[1].set_xlabel("time (s)")
+    ax[1].legend(frameon=False, ncol=3, loc="upper right")
+
+    out = Path(out_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    fig.tight_layout()
+    fig.savefig(out)
+    plt.close(fig)
+    return out
+
+
+def animate_quadcopter_from_log(
+    log_path: Path | str,
+    out_path: Path | str | None = None,
+    *,
+    fps: int = 30,
+    arm_scale: float = 1.0,
+) -> Path | Any:
+    """Render a 3-D quadcopter animation strictly from a saved 6-DOF RunArchive (M2).
+
+    Draws the X-frame arms, front-forward heading marker (+x body), and position trail.
+    If ``out_path`` is provided (e.g. ``.gif``), saves the animation via Pillow and returns
+    the output path; otherwise returns the ``FuncAnimation`` object.
+    """
+    plt = _configure_matplotlib()
+    from matplotlib.animation import FuncAnimation, PillowWriter
+
+    arch = load_archive(log_path)
+    t = arch.series["t"]
+    p = arch.series["p"]
+    q = arch.series["q"]
+    a = float(arch.metadata["config"]["vehicle"]["arm_length"]) / math.sqrt(2.0) * arm_scale
+
+    # Subsample archive frames to target fps
+    dt = float(t[1] - t[0]) if t.size > 1 else 1.0 / fps
+    stride = max(1, round((1.0 / fps) / dt))
+    indices = np.arange(0, t.size, stride)
+    if indices[-1] != t.size - 1:
+        indices = np.append(indices, t.size - 1)
+
+    # Motor arm tips in body frame: M1(+a,+a), M2(-a,+a), M3(-a,-a), M4(+a,-a) (eq:layout)
+    motors_body = np.array(
+        [
+            [a, a, 0.0],
+            [-a, a, 0.0],
+            [-a, -a, 0.0],
+            [a, -a, 0.0],
+        ],
+        dtype=np.float64,
+    )
+    nose_body = np.array([1.4 * a, 0.0, 0.0], dtype=np.float64)
+
+    fig = plt.figure(figsize=(5.5, 5.0))
+    ax = fig.add_subplot(111, projection="3d")
+
+    p_sub = p[indices]
+    center = 0.5 * (np.max(p_sub, axis=0) + np.min(p_sub, axis=0))
+    span = max(float(np.max(np.max(p_sub, axis=0) - np.min(p_sub, axis=0))), 4.0 * a)
+    half = 0.6 * span
+    ax.set_xlim(center[0] - half, center[0] + half)
+    ax.set_ylim(center[1] - half, center[1] + half)
+    ax.set_zlim(center[2] - half, center[2] + half)
+    ax.set_xlabel("x (m)")
+    ax.set_ylabel("y (m)")
+    ax.set_zlabel("z (m)")
+
+    (arm_13,) = ax.plot([], [], [], color="#2a78d6", lw=2.5)
+    (arm_24,) = ax.plot([], [], [], color="#eb6834", lw=2.5)
+    (nose_line,) = ax.plot([], [], [], color="#1baf7a", lw=2.0)
+    (trail_line,) = ax.plot([], [], [], color="#898781", lw=1.0, ls="--")
+    title = ax.set_title("")
+
+    def _update(frame_idx: int):
+        k = int(indices[frame_idx])
+        pos = p[k]
+        R = quat_to_R(q[k])
+        tips = (R @ motors_body.T).T + pos
+        nose = R @ nose_body + pos
+
+        arm_13.set_data_3d(
+            [tips[0, 0], tips[2, 0]],
+            [tips[0, 1], tips[2, 1]],
+            [tips[0, 2], tips[2, 2]],
+        )
+        arm_24.set_data_3d(
+            [tips[1, 0], tips[3, 0]],
+            [tips[1, 1], tips[3, 1]],
+            [tips[1, 2], tips[3, 2]],
+        )
+        nose_line.set_data_3d(
+            [pos[0], nose[0]],
+            [pos[1], nose[1]],
+            [pos[2], nose[2]],
+        )
+        past = p[indices[: frame_idx + 1]]
+        trail_line.set_data_3d(past[:, 0], past[:, 1], past[:, 2])
+
+        roll_d, pitch_d, yaw_d = np.degrees(quat_to_euler(q[k]))
+        title.set_text(
+            f"t = {t[k]:.2f} s | roll {roll_d:+.1f} deg, pitch {pitch_d:+.1f} deg, "
+            f"yaw {yaw_d:+.1f} deg"
+        )
+        return arm_13, arm_24, nose_line, trail_line, title
+
+    anim = FuncAnimation(fig, _update, frames=indices.size, interval=1000.0 / fps, blit=False)
+    if out_path is not None:
+        out = Path(out_path)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        anim.save(out, writer=PillowWriter(fps=fps))
+        plt.close(fig)
+        return out
+    return anim
+
+
+def reproduce_m2_outputs(
+    params: Params | None = None,
+    out_dir: Path | str = "runs/m2",
+    seed: int = 0,
+) -> dict[str, Path]:
+    """Run scenarios S1 and S2, archive logs, and generate step plot + 3-D animation from logs."""
+    p = load_params() if params is None else params
+    root = Path(out_dir)
+    log_dir = root / "logs"
+    fig_dir = root / "figs"
+
+    s1_log = save_archive(run_scenario_s1(p, seed=seed), log_dir / "s1_hover.npz")
+    s2_log = save_archive(run_scenario_s2(p, seed=seed), log_dir / "s2_roll_step.npz")
+
+    s2_plot = plot_attitude_step_from_log(s2_log, fig_dir / "s2_roll_step.pdf")
+    s2_anim = animate_quadcopter_from_log(s2_log, fig_dir / "s2_roll_step.gif", fps=25)
+    assert isinstance(s2_anim, Path)
+
+    return {
+        "s1_log": s1_log,
+        "s2_log": s2_log,
+        "s2_plot": s2_plot,
+        "s2_anim": s2_anim,
     }
 
 
