@@ -34,6 +34,8 @@ from quadpoc.sim import (
     run_one_axis,
     run_scenario_s1,
     run_scenario_s2,
+    run_scenario_s3,
+    run_scenario_s4,
     save_archive,
 )
 
@@ -903,6 +905,68 @@ def reproduce_m2_outputs(
         "s2_log": s2_log,
         "s2_plot": s2_plot,
         "s2_anim": s2_anim,
+    }
+
+
+def plot_position_from_log(
+    log_path: Path | str,
+    out_path: Path | str,
+) -> Path:
+    """Plot world position vs reference and tilt angles strictly from a saved RunArchive."""
+    plt = _configure_matplotlib()
+    blue, orange, aqua, gray = "#2a78d6", "#eb6834", "#1baf7a", "#898781"
+
+    arch = load_archive(log_path)
+    t = arch.series["t"]
+    p = arch.series["p"]
+    p_ref = arch.series["p_ref"]
+    euler_deg = np.degrees(np.array([quat_to_euler(q) for q in arch.series["q"]]))
+
+    fig, ax = plt.subplots(2, 1, figsize=(6.3, 4.0), sharex=True)
+    for idx, (name, color) in enumerate([("x", blue), ("y", orange), ("z", aqua)]):
+        ax[0].plot(t, p[:, idx], color=color, label=name)
+        ax[0].plot(t, p_ref[:, idx], color=color, lw=0.9, ls=":")
+    ax[0].plot([], [], color=gray, lw=0.9, ls=":", label="ref")
+    ax[0].set_ylabel("position (m)")
+    ax[0].legend(frameon=False, ncol=4, loc="best")
+
+    for idx, (name, color) in enumerate([("roll", blue), ("pitch", orange), ("yaw", aqua)]):
+        ax[1].plot(t, euler_deg[:, idx], color=color, label=name)
+    ax[1].set_ylabel("angle (deg)")
+    ax[1].set_xlabel("time (s)")
+    ax[1].legend(frameon=False, ncol=3, loc="best")
+
+    out = Path(out_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    fig.tight_layout()
+    fig.savefig(out)
+    plt.close(fig)
+    return out
+
+
+def reproduce_m5_outputs(
+    params: Params | None = None,
+    out_dir: Path | str = "runs/m5",
+    seed: int = 0,
+) -> dict[str, Path]:
+    """Run scenarios S3 and S4, archive logs, and render plots strictly from logs."""
+    p = load_params() if params is None else params
+    root = Path(out_dir)
+    log_dir = root / "logs"
+    fig_dir = root / "figs"
+
+    s3_log = save_archive(run_scenario_s3(p, seed=seed), log_dir / "s3_position_step.npz")
+    s4_log = save_archive(
+        run_scenario_s4(p, t_end=28.0, seed=seed), log_dir / "s4_lateral_gust.npz"
+    )
+
+    s3_plot = plot_position_from_log(s3_log, fig_dir / "s3_position_step.pdf")
+    s4_plot = plot_position_from_log(s4_log, fig_dir / "s4_lateral_gust.pdf")
+    return {
+        "s3_log": s3_log,
+        "s4_log": s4_log,
+        "s3_plot": s3_plot,
+        "s4_plot": s4_plot,
     }
 
 
