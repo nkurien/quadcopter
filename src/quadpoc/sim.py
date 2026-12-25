@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from collections import deque
 from collections.abc import Callable
+import dataclasses
 from dataclasses import dataclass
 import json
 import math
@@ -21,7 +22,13 @@ from typing import Any
 import numpy as np
 
 from quadpoc.attitude import euler_to_quat
-from quadpoc.controllers import PID, AttitudeRateController
+from quadpoc.controllers import (
+    PID,
+    AntiWindupMode,
+    AttitudeRateController,
+    PIDConfig,
+    SingleLoopPDController,
+)
 from quadpoc.dynamics import IntegrationMethod, RigidBodyState, f, rk4_step, step_rigid_body
 from quadpoc.estimator import (
     ComplementaryEstimator,
@@ -46,9 +53,12 @@ __all__ = [
     "rk4_step",
     "run_attitude_sim",
     "run_one_axis",
+    "run_rate_sim",
     "run_scenario_s1",
     "run_scenario_s2",
     "run_scenario_s5",
+    "run_scenario_s6",
+    "run_scenario_s8",
     "save_archive",
 ]
 
@@ -494,4 +504,207 @@ def run_scenario_s5(
         estimator=est,
         seed=seed,
         scenario=f"S5_hover_noisy_{estimator_kind}",
+    )
+
+
+def run_rate_sim(
+    params: Params,
+    *,
+    omega_ref_fn: Callable[[float], np.ndarray],
+    t_end: float,
+    kw: tuple[float, float, float] | None = None,
+    ki: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    kd: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    d_cutoff_hz: float | None = None,
+    latency_s: float | None = None,
+    sensors: SensorSuite | None = None,
+    desaturate: bool = True,
+    seed: int = 0,
+    scenario: str = "rate_loop",
+) -> RunArchive:
+    """Inner-rate-loop-only 6-DOF simulation for S7 latency and D-filter tests."""
+    rates = params.rates
+    dt = rates.dt
+    n_steps = round(t_end / dt)
+    delay_s = rates.latency_s if latency_s is None else float(latency_s)
+    delay_ticks = math.ceil(delay_s / dt) if delay_s > 0.0 else 0
+
+    kp_vals = params.gains.rate.kp if kw is None else kw
+    rate_pids = [
+        PID(
+            PIDConfig(
+                kp=float(kp_vals[i]),
+                ki=float(ki[i]),
+                kd=float(kd[i]),
+                d_cutoff_hz=d_cutoff_hz if kd[i] > 0.0 else None,
+                kb=params.gains.rate.kb[i],
+                anti_windup="backcalc",
+            )
+        )
+        for i in range(3)
+    ]
+
+    state = RigidBodyState.hover(p=(0.0, 0.0, 1.0))
+    motors = MotorBank(params)
+    if sensors is not None:
+        sensors.reset(seed=seed)
+
+    hover_omega = np.full(4, params.vehicle.omega_hover, dtype=np.float64)
+    cmd_delay = DelayBuffer(delay_ticks, hover_omega)
+
+    t_arr = np.arange(n_steps + 1, dtype=np.float64) * dt
+    omega_arr = np.zeros((n_steps + 1, 3), dtype=np.float64)
+    omega_ref_arr = np.zeros((n_steps + 1, 3), dtype=np.float64)
+    tau_cmd_arr = np.zeros((n_steps + 1, 3), dtype=np.float64)
+    omega_cmd_arr = np.zeros((n_steps + 1, 4), dtype=np.float64)
+    sat_arr = np.zeros(n_steps + 1, dtype=np.bool_)
+
+    T_actual, tau_actual = motors.wrench()
+    tau_cmd = np.zeros(3, dtype=np.float64)
+    omega_cmd = hover_omega.copy()
+    saturated = False
+
+    for k in range(n_steps + 1):
+        t = float(t_arr[k])
+        w_ref = np.asarray(omega_ref_fn(t), dtype=np.float64)
+
+        if k % rates.imu_ticks == 0:
+            if sensors is None:
+                w_meas = state.omega
+            else:
+                v_dot = f(state, T_actual, tau_actual, params)[3:6]
+                w_meas = sensors.sample(state, v_dot, rates.dt_imu, t=t).gyro
+            tau_cmd = np.array(
+                [
+                    rate_pids[i].step(float(w_ref[i]), float(w_meas[i]), rates.dt_imu).u
+                    for i in range(3)
+                ],
+                dtype=np.float64,
+            )
+            mix_out = mix(params.vehicle.hover_thrust, tau_cmd, params, desaturate=desaturate)
+            omega_cmd = mix_out.omega_cmd
+            saturated = mix_out.saturated
+            if saturated:
+                for i in range(3):
+                    rate_pids[i].notify_saturation(True, u_applied=float(mix_out.tau_achieved[i]))
+
+        omega_arr[k] = state.omega
+        omega_ref_arr[k] = w_ref
+        tau_cmd_arr[k] = tau_cmd
+        omega_cmd_arr[k] = omega_cmd
+        sat_arr[k] = saturated
+
+        if k < n_steps:
+            omega_delayed = cmd_delay.push_pop(omega_cmd)
+            T_actual, tau_actual = motors.step(omega_delayed, dt)
+            state = step_rigid_body(state, T_actual, tau_actual, dt, params)
+
+    metadata: dict[str, Any] = {
+        "scenario": scenario,
+        "seed": int(seed),
+        "git_revision": get_git_revision(),
+        "dt": float(dt),
+        "t_end": float(t_end),
+        "latency_s": float(delay_s),
+        "config": params.to_dict(),
+    }
+    return RunArchive(
+        metadata=metadata,
+        series={
+            "t": t_arr,
+            "omega": omega_arr,
+            "omega_ref": omega_ref_arr,
+            "tau_cmd": tau_cmd_arr,
+            "omega_cmd": omega_cmd_arr,
+            "saturated": sat_arr,
+        },
+    )
+
+
+def run_scenario_s6(
+    params: Params,
+    *,
+    anti_windup: AntiWindupMode = "backcalc",
+    step_deg: float = 60.0,
+    thrust_fraction: float = 0.96,
+    desaturate: bool = False,
+    t_end: float = 2.5,
+    seed: int = 0,
+) -> RunArchive:
+    """Scenario S6: large 60 deg step causing motor saturation with/without anti-windup."""
+    q_target = euler_to_quat(math.radians(step_deg), 0.0, 0.0)
+    T_cmd = float(thrust_fraction) * 4.0 * params.vehicle.t_max_per_motor
+    ctrl = AttitudeRateController(params, anti_windup=anti_windup)
+    return run_attitude_sim(
+        params,
+        q_ref_fn=lambda _t: q_target,
+        t_end=t_end,
+        thrust_fn=lambda _t, _e: T_cmd,
+        initial_state=RigidBodyState.hover(p=(0.0, 0.0, 1.0)),
+        controller=ctrl,
+        desaturate=desaturate,
+        seed=seed,
+        scenario=f"S6_saturated_step_{anti_windup}",
+    )
+
+
+def run_scenario_s8(
+    params: Params,
+    *,
+    tau_m: float,
+    kp: float,
+    kd: float,
+    step_deg: float = 5.0,
+    t_end: float = 2.5,
+    seed: int = 0,
+) -> RunArchive:
+    """Scenario S8: single-loop PD attitude control on 6-DOF plant with motor lag (eq:KpKd)."""
+    veh = dataclasses.replace(params.vehicle, tau_m=float(tau_m))
+    p_mod = dataclasses.replace(params, vehicle=veh)
+    rates = p_mod.rates
+    dt = rates.dt
+    n_steps = round(t_end / dt)
+
+    ctrl = SingleLoopPDController(
+        kp=(float(kp), float(kp), 0.1),
+        kd=(float(kd), float(kd), 0.05),
+    )
+    est_mod = PerfectEstimator()
+    state = RigidBodyState.hover(p=(0.0, 0.0, 1.0))
+    motors = MotorBank(p_mod)
+    est_mod.reset(state)
+
+    q_ref = euler_to_quat(math.radians(step_deg), 0.0, 0.0)
+    t_arr = np.arange(n_steps + 1, dtype=np.float64) * dt
+    q_arr = np.zeros((n_steps + 1, 4), dtype=np.float64)
+    omega_arr = np.zeros((n_steps + 1, 3), dtype=np.float64)
+    omega_cmd = np.full(4, p_mod.vehicle.omega_hover, dtype=np.float64)
+
+    for k in range(n_steps + 1):
+        if k % rates.imu_ticks == 0:
+            est = est_mod.update(state, rates.dt_imu)
+            tau_cmd = ctrl.update(est, q_ref, rates.dt_imu)
+            omega_cmd = mix(p_mod.vehicle.hover_thrust, tau_cmd, p_mod).omega_cmd
+
+        q_arr[k] = state.q
+        omega_arr[k] = state.omega
+
+        if k < n_steps:
+            T_actual, tau_actual = motors.step(omega_cmd, dt)
+            state = step_rigid_body(state, T_actual, tau_actual, dt, p_mod)
+
+    metadata: dict[str, Any] = {
+        "scenario": "S8_motor_lag_pd_boundary",
+        "seed": int(seed),
+        "git_revision": get_git_revision(),
+        "tau_m": float(tau_m),
+        "kp": float(kp),
+        "kd": float(kd),
+        "dt": float(dt),
+        "t_end": float(t_end),
+        "config": p_mod.to_dict(),
+    }
+    return RunArchive(
+        metadata=metadata,
+        series={"t": t_arr, "q": q_arr, "omega": omega_arr},
     )
