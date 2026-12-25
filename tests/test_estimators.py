@@ -8,8 +8,11 @@ import numpy as np
 import pytest
 
 from quadpoc.attitude import euler_to_quat, quat_to_euler, quat_to_R
+from quadpoc.dynamics import RigidBodyState
 from quadpoc.estimator import (
+    ComplementaryEstimator,
     ComplementaryFilter1D,
+    ComplementaryKFEstimator,
     KalmanAttitudeFilter1D,
     MahonyEstimator,
     PositionVelocityKF,
@@ -48,6 +51,51 @@ class TestComplementaryFilterAnalytic:
 
         # Assert (within 5% tolerance in tab:tests; exact discrete offset is b * tau)
         assert est == pytest.approx(bias * tau, rel=0.05)
+
+    def test_3d_complementary_estimator_tracks_tilt_bias_offset_and_resets(
+        self,
+        params: Params,
+    ) -> None:
+        # Arrange
+        dt = 0.002
+        tau = 1.0
+        g = params.vehicle.gravity
+        bias = np.radians([1.5, -1.0, 0.0])
+        est = ComplementaryEstimator(params, tau=tau)
+        init = RigidBodyState.hover(p=(1.0, -0.5, 2.0), q=euler_to_quat(0.1, -0.1, 0.3))
+        est.reset(init)
+
+        # Act (static level truth with constant gyro bias; accel = [0, 0, g])
+        out = None
+        for k in range(round(8.0 / dt)):
+            meas = SensorMeasurement(
+                t=k * dt,
+                gyro=bias.copy(),
+                accel=np.array([0.0, 0.0, g]),
+                yaw=0.25 if k % 2 == 0 else None,
+                pos=np.array([1.0, -0.5, 2.0]) if k % 5 == 0 else None,
+                vel=np.zeros(3) if k % 5 == 0 else None,
+            )
+            out = est.update(meas, dt)
+
+        # Assert (steady-state tilt offset matches b * tau within 5%)
+        assert out is not None
+        euler = quat_to_euler(out.q)
+        assert euler[0] == pytest.approx(bias[0] * tau, rel=0.05)
+        assert euler[1] == pytest.approx(bias[1] * tau, rel=0.05)
+        assert euler[2] == pytest.approx(0.25, abs=1e-2)
+        np.testing.assert_allclose(out.p, [1.0, -0.5, 2.0], atol=1e-2)
+
+    @pytest.mark.parametrize(("tau", "dt"), [(0.0, 0.001), (-1.0, 0.001), (1.0, 0.0)])
+    def test_invalid_time_constants_raise(self, tau: float, dt: float) -> None:
+        # Arrange / Act / Assert
+        if tau <= 0.0:
+            with pytest.raises(ValueError, match="tau must be positive"):
+                ComplementaryFilter1D(tau=tau)
+        else:
+            cf = ComplementaryFilter1D(tau=tau)
+            with pytest.raises(ValueError, match="dt must be positive"):
+                cf.update(0.0, 0.0, dt=dt)
 
 
 class TestOneAxisEstimatorComparison:
@@ -191,6 +239,59 @@ class TestPositionVelocityKF:
         rms_err = float(np.sqrt(np.mean(np.sum(np.asarray(pos_errors) ** 2, axis=1))))
         assert rms_err < params.sensors.pos_noise_std
 
+    def test_velocity_updates_converge_to_true_velocity(self, params: Params) -> None:
+        # Arrange
+        rng = np.random.default_rng(23)
+        dt = params.rates.dt_imu
+        kf = PositionVelocityKF(
+            accel_std=params.estimator.pos_kf_accel_std,
+            pos_std=params.sensors.pos_noise_std,
+            vel_std=params.sensors.vel_noise_std,
+        )
+        kf.reset(np.zeros(3), np.array([2.0, -1.0, 0.5]))  # wrong initial velocity
+        v_true = np.array([0.5, 0.3, -0.2])
+
+        # Act
+        for k in range(1, round(2.0 / dt) + 1):
+            kf.predict(np.zeros(3), dt)
+            if k % 10 == 0:
+                kf.update_velocity(v_true + rng.normal(0.0, params.sensors.vel_noise_std, size=3))
+
+        # Assert
+        np.testing.assert_allclose(kf.v, v_true, atol=0.02)
+
+    def test_complementary_kf_estimator_without_pos_aiding_estimates_bias(
+        self,
+        params: Params,
+    ) -> None:
+        # Arrange
+        dt = 0.002
+        g = params.vehicle.gravity
+        euler_true = (math.radians(8.0), math.radians(-6.0), math.radians(15.0))
+        q_true = euler_to_quat(*euler_true)
+        bias_true = np.radians([1.5, -1.2, 0.0])
+        f_body = quat_to_R(q_true).T @ np.array([0.0, 0.0, g])
+        est = ComplementaryKFEstimator(params, use_pos_aiding=False)
+        est.reset()
+
+        # Act
+        out = None
+        for k in range(round(12.0 / dt)):
+            meas = SensorMeasurement(
+                t=k * dt,
+                gyro=bias_true.copy(),
+                accel=f_body.copy(),
+                yaw=euler_true[2],
+                pos=np.zeros(3) if k % 5 == 0 else None,
+                vel=np.zeros(3) if k % 5 == 0 else None,
+            )
+            out = est.update(meas, dt)
+
+        # Assert
+        assert out is not None
+        np.testing.assert_allclose(quat_to_euler(out.q), euler_true, atol=math.radians(0.15))
+        np.testing.assert_allclose(est.bias[:2], bias_true[:2], atol=math.radians(0.1))
+
 
 class TestAcceptanceScenarioS5:
     """Scenario S5: hover with noisy, biased IMU and estimator (tab:scenarios)."""
@@ -220,3 +321,13 @@ class TestAcceptanceScenarioS5:
         assert att_est_rms_deg < 1.0
         assert att_track_rms_deg < 1.0
         assert pos_est_rms_m < 0.05
+
+    def test_scenario_s5_complementary_runs_and_rejects_invalid_kind(self, params: Params) -> None:
+        # Arrange / Act
+        arch = run_scenario_s5(params, estimator_kind="complementary", t_end=0.5, seed=1)
+
+        # Assert
+        assert arch.metadata["estimator"] == "ComplementaryEstimator"
+        assert arch.series["q_hat"].shape[1] == 4
+        with pytest.raises(ValueError, match="Unsupported estimator_kind"):
+            run_scenario_s5(params, estimator_kind="unknown", t_end=0.1)

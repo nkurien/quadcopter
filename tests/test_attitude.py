@@ -211,3 +211,12 @@ class TestQuaternionAlgebraAndKinematics:
 
         # Assert
         np.testing.assert_allclose(omega_rec, omega, atol=1e-13)
+
+    def test_singularity_and_zero_vector_guards_raise(self) -> None:
+        # Arrange / Act / Assert
+        with pytest.raises(ValueError, match="zero quaternion"):
+            quat_normalize(np.zeros(4))
+        with pytest.raises(ValueError, match="non-zero"):
+            quat_from_axis_angle(np.zeros(3), 0.5)
+        with pytest.raises(ValueError, match="Gimbal lock"):
+            body_omega_to_euler_rates(0.0, 0.5 * math.pi, np.array([0.1, 0.2, 0.3]))
