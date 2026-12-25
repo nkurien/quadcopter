@@ -68,7 +68,7 @@ cd docs/theory && latexmk -xelatex main.tex
 - [x] **M1**: open-loop 6-DOF plant (`attitude.py`, `dynamics.py`, `motor.py`, `mixer.py`) and analytic tests.
 - [x] **M2**: rate and attitude control with a `Perfect` estimator, scenarios S1 and S2, 3-D animation.
 - [x] **M3**: noisy/biased IMU, complementary, Mahony, and 2-state Kalman filters, scenario S5.
-- [ ] **M4**: D filter, latency ring buffer, saturation and anti-windup, scenarios S6, S7, S8.
+- [x] **M4**: D filter, latency ring buffer, saturation and anti-windup, scenarios S6, S7, S8.
 - [ ] **M5**: thrust-vector attitude reference, velocity and position loops, scenarios S3 and S4.
 - [ ] **M6**: automatic linearisation, Bode plots, and predicted vs simulated step responses.
 - [ ] **M7**: C++ or Rust port of controller, mixer, and estimator verified with golden-trace replay.
