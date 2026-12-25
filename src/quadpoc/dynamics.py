@@ -13,6 +13,7 @@ References:
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
 
@@ -20,10 +21,22 @@ import numpy as np
 
 from quadpoc.attitude import quat_dot, quat_exp, quat_mul, quat_normalize, quat_to_R
 from quadpoc.params import Params, VehicleParams
-from quadpoc.sim import rk4_step
 
 _E3 = np.array([0.0, 0.0, 1.0], dtype=np.float64)
 IntegrationMethod = Literal["rk4", "rk4_qexp"]
+
+
+def rk4_step(
+    rhs: Callable[[np.ndarray], np.ndarray],
+    state: np.ndarray,
+    dt: float,
+) -> np.ndarray:
+    """Advance ODE state by dt using classical fourth-order Runge-Kutta (eq:rk4)."""
+    k1 = rhs(state)
+    k2 = rhs(state + 0.5 * dt * k1)
+    k3 = rhs(state + 0.5 * dt * k2)
+    k4 = rhs(state + dt * k3)
+    return state + (dt / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
 
 
 def _vehicle(params: Params | VehicleParams) -> VehicleParams:
