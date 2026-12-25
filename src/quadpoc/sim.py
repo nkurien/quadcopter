@@ -22,11 +22,19 @@ import numpy as np
 
 from quadpoc.attitude import euler_to_quat
 from quadpoc.controllers import PID, AttitudeRateController
-from quadpoc.dynamics import IntegrationMethod, RigidBodyState, rk4_step, step_rigid_body
-from quadpoc.estimator import PerfectEstimator, StateEstimate
+from quadpoc.dynamics import IntegrationMethod, RigidBodyState, f, rk4_step, step_rigid_body
+from quadpoc.estimator import (
+    ComplementaryEstimator,
+    ComplementaryKFEstimator,
+    Estimator,
+    MahonyEstimator,
+    PerfectEstimator,
+    StateEstimate,
+)
 from quadpoc.mixer import mix
 from quadpoc.motor import MotorBank
 from quadpoc.params import Params
+from quadpoc.sensors import SensorSuite
 
 __all__ = [
     "DelayBuffer",
@@ -40,6 +48,7 @@ __all__ = [
     "run_one_axis",
     "run_scenario_s1",
     "run_scenario_s2",
+    "run_scenario_s5",
     "save_archive",
 ]
 
@@ -248,7 +257,8 @@ def run_attitude_sim(
     t_end: float,
     thrust_fn: Callable[[float, StateEstimate], float] | None = None,
     initial_state: RigidBodyState | None = None,
-    estimator: PerfectEstimator | None = None,
+    sensors: SensorSuite | None = None,
+    estimator: Estimator | None = None,
     controller: AttitudeRateController | None = None,
     latency_s: float | None = None,
     desaturate: bool = True,
@@ -261,8 +271,9 @@ def run_attitude_sim(
 
     Schedule (integer multiples of base tick dt = 0.5 ms):
     - Physics RK4 + MotorBank: every tick (2 kHz)
-    - Estimator + rate loop + mixer: every ``imu_ticks`` (1 kHz)
+    - Sensors + estimator + rate loop + mixer: every ``imu_ticks`` (1 kHz)
     - Attitude loop: every ``attitude_ticks`` (500 Hz)
+    - External position measurement: every ``position_ticks`` (100 Hz)
 
     The controller sees only ``StateEstimate`` and references, never ``RigidBodyState``.
     """
@@ -273,10 +284,14 @@ def run_attitude_sim(
     delay_ticks = math.ceil(delay_s / dt) if delay_s > 0.0 else 0
 
     state = RigidBodyState.hover() if initial_state is None else initial_state
-    est_mod = PerfectEstimator() if estimator is None else estimator
+    est_mod: Estimator = PerfectEstimator() if estimator is None else estimator
+    if sensors is None and not isinstance(est_mod, PerfectEstimator):
+        sensors = SensorSuite(params, seed=seed)
     ctrl = AttitudeRateController(params) if controller is None else controller
     motors = MotorBank(params)
 
+    if sensors is not None:
+        sensors.reset(seed=seed)
     est_mod.reset(state)
     ctrl.reset()
 
@@ -302,7 +317,13 @@ def run_attitude_sim(
     omega_motor_arr = np.zeros((n_steps + 1, 4), dtype=np.float64)
     sat_arr = np.zeros(n_steps + 1, dtype=np.bool_)
 
-    est = est_mod.update(state, rates.dt_imu)
+    T_actual, tau_actual = motors.wrench()
+    est = StateEstimate(
+        p=state.p.copy(),
+        v=state.v.copy(),
+        q=state.q.copy(),
+        omega=state.omega.copy(),
+    )
     q_ref = np.asarray(q_ref_fn(0.0), dtype=np.float64)
     t_cmd = params.vehicle.hover_thrust
     tau_cmd = np.zeros(3, dtype=np.float64)
@@ -312,9 +333,23 @@ def run_attitude_sim(
     for k in range(n_steps + 1):
         t = float(t_arr[k])
         q_ref = np.asarray(q_ref_fn(t), dtype=np.float64)
+        f_ext = None if f_ext_fn is None else np.asarray(f_ext_fn(t), dtype=np.float64)
 
         if k % rates.imu_ticks == 0:
-            est = est_mod.update(state, rates.dt_imu)
+            if isinstance(est_mod, PerfectEstimator):
+                est = est_mod.update(state, rates.dt_imu)
+            else:
+                assert sensors is not None
+                v_dot = f(state, T_actual, tau_actual, params, f_ext=f_ext)[3:6]
+                meas = sensors.sample(
+                    state,
+                    v_dot,
+                    rates.dt_imu,
+                    t=t,
+                    include_pos=(k % rates.position_ticks == 0),
+                )
+                est = est_mod.update(meas, rates.dt_imu)
+
             if k % rates.attitude_ticks == 0:
                 ctrl.update_attitude(est, q_ref, rates.dt_attitude)
             t_cmd = params.vehicle.hover_thrust if thrust_fn is None else float(thrust_fn(t, est))
@@ -345,7 +380,6 @@ def run_attitude_sim(
         if k < n_steps:
             omega_delayed = cmd_delay.push_pop(omega_cmd)
             T_actual, tau_actual = motors.step(omega_delayed, dt)
-            f_ext = None if f_ext_fn is None else np.asarray(f_ext_fn(t), dtype=np.float64)
             state = step_rigid_body(
                 state,
                 T_actual,
@@ -361,6 +395,7 @@ def run_attitude_sim(
         "seed": int(seed),
         "git_revision": get_git_revision(),
         "integrator": integrator,
+        "estimator": type(est_mod).__name__,
         "dt": float(dt),
         "t_end": float(t_end),
         "latency_s": float(delay_s),
@@ -425,4 +460,38 @@ def run_scenario_s2(
         latency_s=latency_s,
         seed=seed,
         scenario="S2_roll_step_perfect",
+    )
+
+
+def run_scenario_s5(
+    params: Params,
+    *,
+    estimator_kind: str = "mahony",
+    gyro_bias_deg_s: tuple[float, float, float] = (1.5, -1.0, 0.5),
+    t_end: float = 10.0,
+    seed: int = 0,
+) -> RunArchive:
+    """Scenario S5: hover with noisy, biased IMU and estimator (tab:scenarios)."""
+    q_level = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64)
+    bias_rad_s = tuple(math.radians(b) for b in gyro_bias_deg_s)
+    sensors = SensorSuite(params, seed=seed, gyro_bias_init=bias_rad_s)
+
+    if estimator_kind == "mahony":
+        est: Estimator = MahonyEstimator(params)
+    elif estimator_kind == "kf":
+        est = ComplementaryKFEstimator(params)
+    elif estimator_kind == "complementary":
+        est = ComplementaryEstimator(params)
+    else:
+        raise ValueError(f"Unsupported estimator_kind: {estimator_kind}")
+
+    return run_attitude_sim(
+        params,
+        q_ref_fn=lambda _t: q_level,
+        t_end=t_end,
+        initial_state=RigidBodyState.hover(p=(0.0, 0.0, 1.0)),
+        sensors=sensors,
+        estimator=est,
+        seed=seed,
+        scenario=f"S5_hover_noisy_{estimator_kind}",
     )
