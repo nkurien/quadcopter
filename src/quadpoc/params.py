@@ -113,6 +113,7 @@ class VelocityGains:
 @dataclass(frozen=True)
 class PositionGains:
     kp: tuple[float, float, float]
+    max_tilt_rad: float
 
 
 @dataclass(frozen=True)
@@ -278,6 +279,7 @@ def load_params(path: Path | str | None = None) -> Params:
         ),
         position=PositionGains(
             kp=_vec3(g["position"]["kp"], "gains.position.kp"),
+            max_tilt_rad=math.radians(float(g["position"].get("max_tilt_deg", 30.0))),
         ),
     )
 

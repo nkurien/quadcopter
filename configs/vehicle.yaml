@@ -30,6 +30,7 @@ gains:
     ki: [0.5, 0.5, 2.0]              # s^-2
   position:
     kp: [0.5, 0.5, 1.0]              # s^-1
+    max_tilt_deg: 30.0               # deg (safety tilt clamp on thrust vector)
 
 rates:
   dt: 0.0005                         # s (0.5 ms base physics tick, RK4)

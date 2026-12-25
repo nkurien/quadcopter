@@ -19,9 +19,9 @@ from typing import Literal
 
 import numpy as np
 
-from quadpoc.attitude import quat_conj, quat_mul, quat_normalize
+from quadpoc.attitude import R_to_quat, quat_conj, quat_mul, quat_normalize
 from quadpoc.estimator import StateEstimate
-from quadpoc.params import GainsParams, Params
+from quadpoc.params import GainsParams, Params, VehicleParams
 
 AntiWindupMode = Literal["backcalc", "clamp", "none"]
 
@@ -342,3 +342,188 @@ class SingleLoopPDController:
             ],
             dtype=np.float64,
         )
+
+
+def thrust_vector_to_attitude(
+    a_des: np.ndarray,
+    yaw_des: float,
+    params: Params | VehicleParams,
+    *,
+    max_tilt_rad: float | None = None,
+) -> tuple[float, np.ndarray, np.ndarray]:
+    """Convert desired world acceleration and yaw to (T, q_ref, R_des) (eq:Fdes, eq:Tzdes, eq:Rdes).
+
+    Applies optional tilt clamping to the horizontal acceleration component so the
+    thrust vector stays within ``max_tilt_rad`` of vertical and strictly upward.
+    """
+    veh = params.vehicle if isinstance(params, Params) else params
+    a_vec = np.asarray(a_des, dtype=np.float64).copy()
+    g = veh.gravity
+
+    # Ensure positive upward specific force so z_B_des stays well-defined
+    az_plus_g = max(float(a_vec[2]) + g, 0.1 * g)
+    ax, ay = float(a_vec[0]), float(a_vec[1])
+    if max_tilt_rad is not None and max_tilt_rad > 0.0:
+        max_horiz = az_plus_g * math.tan(max_tilt_rad)
+        horiz = math.hypot(ax, ay)
+        if horiz > max_horiz and horiz > 0.0:
+            scale = max_horiz / horiz
+            ax *= scale
+            ay *= scale
+
+    f_des = veh.mass * np.array([ax, ay, az_plus_g], dtype=np.float64)
+    thrust = float(np.linalg.norm(f_des))
+    z_b = f_des / thrust
+
+    x_c = np.array([math.cos(yaw_des), math.sin(yaw_des), 0.0], dtype=np.float64)
+    y_raw = np.cross(z_b, x_c)
+    y_norm = float(np.linalg.norm(y_raw))
+    if y_norm < 1e-9:
+        # Degenerate case: thrust vector nearly parallel to heading; fall back to orthogonal axis
+        y_raw = np.cross(z_b, np.array([0.0, 1.0, 0.0], dtype=np.float64))
+        y_norm = float(np.linalg.norm(y_raw))
+    y_b = y_raw / y_norm
+    x_b = np.cross(y_b, z_b)
+
+    R_des = np.column_stack((x_b, y_b, z_b))
+    q_ref = R_to_quat(R_des)
+    return thrust, q_ref, R_des
+
+
+class CascadedController:
+    """Full 4-layer cascaded controller: position -> velocity -> attitude -> rate.
+
+    Reuses the single ``PID`` class across every loop (CLAUDE.md, ch08_cascade.tex).
+    Sees only ``StateEstimate`` and references, never true ``RigidBodyState``.
+
+    References:
+        eq:poscascade, eq:Fdes, eq:Tzdes, eq:Rdes, eq:attq, eq:rateloop, tab:gains.
+    """
+
+    def __init__(
+        self,
+        params: Params,
+        *,
+        anti_windup: AntiWindupMode = "backcalc",
+        enable_rate_integrator: bool = True,
+        enable_rate_d: bool = True,
+        enable_d_filter: bool = True,
+        max_tilt_rad: float | None = None,
+    ) -> None:
+        self.params = params
+        gains = params.gains
+        self.max_tilt_rad = (
+            gains.position.max_tilt_rad if max_tilt_rad is None else float(max_tilt_rad)
+        )
+        self.position_pids = [
+            PID(PIDConfig(kp=gains.position.kp[i], anti_windup="none")) for i in range(3)
+        ]
+        self.velocity_pids = [
+            PID(
+                PIDConfig(
+                    kp=gains.velocity.kp[i],
+                    ki=gains.velocity.ki[i],
+                    kb=1.0,
+                    anti_windup=anti_windup,
+                )
+            )
+            for i in range(3)
+        ]
+        self.inner = AttitudeRateController(
+            params,
+            anti_windup=anti_windup,
+            enable_rate_integrator=enable_rate_integrator,
+            enable_rate_d=enable_rate_d,
+            enable_d_filter=enable_d_filter,
+        )
+        self.v_ref = np.zeros(3, dtype=np.float64)
+        self.a_des = np.zeros(3, dtype=np.float64)
+        self.t_cmd = params.vehicle.hover_thrust
+        self.q_ref = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64)
+
+    @property
+    def omega_ref(self) -> np.ndarray:
+        return self.inner.omega_ref
+
+    def reset(self) -> None:
+        for pid in self.position_pids:
+            pid.reset()
+        for pid in self.velocity_pids:
+            pid.reset()
+        self.inner.reset()
+        self.v_ref = np.zeros(3, dtype=np.float64)
+        self.a_des = np.zeros(3, dtype=np.float64)
+        self.t_cmd = self.params.vehicle.hover_thrust
+        self.q_ref = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64)
+
+    def update_position(
+        self,
+        est: StateEstimate,
+        p_ref: np.ndarray,
+        yaw_ref: float,
+        dt: float,
+        *,
+        v_ff: np.ndarray | None = None,
+        a_ff: np.ndarray | None = None,
+    ) -> tuple[float, np.ndarray]:
+        """Run position P and velocity PI loops and compute (T, q_ref) (eq:poscascade, eq:Rdes)."""
+        p_t = np.asarray(p_ref, dtype=np.float64)
+        v_feed = (
+            np.zeros(3, dtype=np.float64) if v_ff is None else np.asarray(v_ff, dtype=np.float64)
+        )
+        a_feed = (
+            np.zeros(3, dtype=np.float64) if a_ff is None else np.asarray(a_ff, dtype=np.float64)
+        )
+
+        self.v_ref = np.array(
+            [
+                self.position_pids[i].step(float(p_t[i]), float(est.p[i]), dt).u + float(v_feed[i])
+                for i in range(3)
+            ],
+            dtype=np.float64,
+        )
+        self.a_des = np.array(
+            [
+                self.velocity_pids[i].step(float(self.v_ref[i]), float(est.v[i]), dt).u
+                + float(a_feed[i])
+                for i in range(3)
+            ],
+            dtype=np.float64,
+        )
+        self.t_cmd, self.q_ref, _ = thrust_vector_to_attitude(
+            self.a_des,
+            float(yaw_ref),
+            self.params,
+            max_tilt_rad=self.max_tilt_rad,
+        )
+        return self.t_cmd, self.q_ref.copy()
+
+    def update_attitude(
+        self,
+        est: StateEstimate,
+        dt: float,
+        *,
+        q_ref: np.ndarray | None = None,
+    ) -> np.ndarray:
+        """Run attitude P loop using held or overridden q_ref (eq:attq)."""
+        target = self.q_ref if q_ref is None else np.asarray(q_ref, dtype=np.float64)
+        return self.inner.update_attitude(est, target, dt)
+
+    def update_rate(
+        self,
+        est: StateEstimate,
+        dt: float,
+        *,
+        omega_ref: np.ndarray | None = None,
+    ) -> np.ndarray:
+        """Run rate PID loop (eq:rateloop)."""
+        return self.inner.update_rate(est, dt, omega_ref=omega_ref)
+
+    def notify_saturation(
+        self,
+        saturated: bool,
+        *,
+        tau_applied: np.ndarray | None = None,
+    ) -> None:
+        """Propagate mixer saturation to inner rate-loop integrators."""
+        self.inner.notify_saturation(saturated, tau_applied=tau_applied)
