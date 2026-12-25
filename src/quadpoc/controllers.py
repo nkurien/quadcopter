@@ -141,7 +141,9 @@ class PID:
         if cfg.anti_windup == "none":
             delta_i = cfg.ki * error * dt
         elif cfg.anti_windup == "clamp":
-            pushing_further = saturated and ((error > 0.0 and u_raw > 0.0) or (error < 0.0 and u_raw < 0.0))
+            pushing_further = saturated and (
+                (error > 0.0 and u_raw > 0.0) or (error < 0.0 and u_raw < 0.0)
+            )
             delta_i = 0.0 if pushing_further else cfg.ki * error * dt
         else:  # "backcalc" (eq:backcalc)
             delta_i = (cfg.ki * error + cfg.kb * (u - u_raw)) * dt

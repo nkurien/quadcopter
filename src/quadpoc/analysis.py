@@ -53,10 +53,7 @@ def second_order_metrics(kp: float, kd: float, b: float = 0.0) -> SecondOrderMet
         raise ValueError(f"kp must be positive, got {kp}")
     wn = math.sqrt(kp)
     zeta = (b + kd) / (2.0 * wn)
-    if 0.0 <= zeta < 1.0:
-        overshoot = math.exp(-math.pi * zeta / math.sqrt(1.0 - zeta**2))
-    else:
-        overshoot = 0.0
+    overshoot = math.exp(-math.pi * zeta / math.sqrt(1.0 - zeta**2)) if 0.0 <= zeta < 1.0 else 0.0
     settling_time = 4.0 / (zeta * wn) if zeta > 0.0 else math.inf
     return SecondOrderMetrics(
         wn=wn,
@@ -275,7 +272,9 @@ def plot_pid_terms_from_logs(
         ("P + D", a_pd, violet, "--"),
         ("PID", a_pid, blue, "-"),
     ]:
-        ax[0].plot(arch.series["t"], np.degrees(arch.series["theta"]), color=color, ls=ls, label=name)
+        ax[0].plot(
+            arch.series["t"], np.degrees(arch.series["theta"]), color=color, ls=ls, label=name
+        )
 
     t = a_pid.series["t"]
     ax[0].plot(t, np.degrees(a_pid.series["ref"]), color=gray, lw=1.0, ls=":", label="setpoint")
@@ -424,8 +423,13 @@ def reproduce_m0_figures(
 
     # 1. PID terms comparison (fig:pid_terms)
     pt = oa.pid_terms
-    ref_pt = lambda t: pt.step_rad if t >= pt.step_time else 0.0
-    dist_pt = lambda t: pt.disturbance_rad_s2 if t >= pt.disturbance_time else 0.0
+
+    def ref_pt(t: float) -> float:
+        return pt.step_rad if t >= pt.step_time else 0.0
+
+    def dist_pt(t: float) -> float:
+        return pt.disturbance_rad_s2 if t >= pt.disturbance_time else 0.0
+
     pid_term_logs: dict[str, Path] = {}
     for label, ki, kd in [
         ("p_only", 0.0, 0.0),
@@ -456,7 +460,10 @@ def reproduce_m0_figures(
 
     # 2. Anti-windup comparison (fig:windup)
     wu = oa.windup
-    ref_wu = lambda _t: wu.step_rad
+
+    def ref_wu(_t: float) -> float:
+        return wu.step_rad
+
     windup_logs: dict[str, Path] = {}
     for mode in ("none", "clamp", "backcalc"):
         ctrl = PID(
