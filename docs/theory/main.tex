@@ -1,0 +1,149 @@
+\documentclass[11pt,a4paper]{report}
+
+\usepackage[a4paper,margin=2.6cm]{geometry}
+\usepackage{fontspec}
+\setmainfont{Latin Modern Roman}
+\setsansfont{Latin Modern Sans}
+\setmonofont{Latin Modern Mono}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb,mathtools,bm,amsthm}
+\usepackage{booktabs,array,tabularx,longtable}
+\usepackage{enumitem}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{siunitx}
+\usepackage[most]{tcolorbox}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc,shapes.geometric,fit}
+\usepackage{listings}
+\usepackage{fancyhdr}
+\usepackage{caption}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,citecolor=blue!50!black,urlcolor=blue!50!black]{hyperref}
+\usepackage[nameinlink]{cleveref}
+\crefname{figure}{Figure}{Figures}\Crefname{figure}{Figure}{Figures}
+\crefname{table}{Table}{Tables}\Crefname{table}{Table}{Tables}
+\crefname{chapter}{Chapter}{Chapters}\Crefname{chapter}{Chapter}{Chapters}
+\crefname{section}{Section}{Sections}\Crefname{section}{Section}{Sections}
+\crefname{appendix}{Appendix}{Appendices}\Crefname{appendix}{Appendix}{Appendices}
+\crefname{equation}{Eq.}{Eqs.}\Crefname{equation}{Eq.}{Eqs.}
+
+\sisetup{per-mode=symbol,detect-all}
+\captionsetup{font=small,labelfont=bf}
+\setlist{itemsep=2pt,topsep=4pt}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{6pt plus 1pt}
+\renewcommand{\arraystretch}{1.15}
+
+% ---------- palette ----------
+\definecolor{cBlue}{HTML}{2A78D6}
+\definecolor{cOrange}{HTML}{EB6834}
+\definecolor{cAqua}{HTML}{1BAF7A}
+\definecolor{cViolet}{HTML}{6250D6}
+\definecolor{cGray}{HTML}{898781}
+
+% ---------- boxes ----------
+\newtcolorbox{keybox}[1]{enhanced,breakable,colback=cBlue!5,colframe=cBlue!80!black,
+  boxrule=0.5pt,arc=2pt,left=6pt,right=6pt,top=4pt,bottom=4pt,
+  fonttitle=\bfseries\small,title={#1}}
+\newtcolorbox{pocbox}[1]{enhanced,breakable,colback=cAqua!6,colframe=cAqua!70!black,
+  boxrule=0.5pt,arc=2pt,left=6pt,right=6pt,top=4pt,bottom=4pt,
+  fonttitle=\bfseries\small,title={PoC design decision: #1}}
+\newtcolorbox{notebox}[1]{enhanced,breakable,colback=black!4,colframe=black!45,
+  boxrule=0.4pt,arc=2pt,left=6pt,right=6pt,top=4pt,bottom=4pt,
+  fonttitle=\bfseries\small,title={#1}}
+
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}[chapter]
+\newtheorem{example}{Example}[chapter]
+\theoremstyle{remark}
+\newtheorem*{remark}{Remark}
+\newenvironment{derivation}{\par\smallskip\noindent\textbf{Derivation.}\ }{\hfill$\square$\par\smallskip}
+
+% ---------- maths macros ----------
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\dd}{\mathrm{d}}
+\newcommand{\vect}[1]{\bm{#1}}
+\newcommand{\mat}[1]{\bm{#1}}
+\newcommand{\skewm}[1]{\left[#1\right]_{\times}}
+\newcommand{\qmul}{\otimes}
+\newcommand{\qc}{^{*}}
+\newcommand{\ex}{\vect{e}_1}
+\newcommand{\ey}{\vect{e}_2}
+\newcommand{\ez}{\vect{e}_3}
+\newcommand{\cph}{\cos\phi}\newcommand{\sph}{\sin\phi}
+\newcommand{\cth}{\cos\theta}\newcommand{\sth}{\sin\theta}
+\newcommand{\cps}{\cos\psi}\newcommand{\sps}{\sin\psi}
+\newcommand{\tth}{\tan\theta}
+\DeclareMathOperator{\sgn}{sgn}
+\DeclareMathOperator{\atantwo}{atan2}
+\DeclareMathOperator{\tr}{tr}
+\DeclareMathOperator{\diag}{diag}
+\DeclareMathOperator{\vecpart}{vec}
+\newcommand{\hatx}{\hat{\vect{x}}}
+\newcommand{\inertia}{\mat{J}}
+
+% ---------- code listings ----------
+\lstset{basicstyle=\ttfamily\footnotesize,keywordstyle=\color{cBlue},
+  commentstyle=\color{cGray}\itshape,stringstyle=\color{cOrange},
+  frame=single,framerule=0.3pt,rulecolor=\color{black!30},
+  backgroundcolor=\color{black!2},breaklines=true,columns=fullflexible,
+  showstringspaces=false,xleftmargin=2pt,xrightmargin=2pt,language=Python,
+  morekeywords={self,True,False,None}}
+
+% ---------- page style ----------
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small\nouppercase{\leftmark}}
+\fancyhead[R]{\small Quadcopter theory and PoC design}
+\fancyfoot[C]{\thepage}
+\renewcommand{\headrulewidth}{0.3pt}
+\fancypagestyle{plain}{\fancyhf{}\fancyfoot[C]{\thepage}\renewcommand{\headrulewidth}{0pt}}
+
+\title{\Huge\bfseries Quadcopter Flight Dynamics and Control\\[6pt]
+\Large Theory, mathematics and proof-of-concept design}
+\author{}
+\date{Working draft v0.1 \\ 30 October 2026}
+
+\begin{document}
+
+\begin{titlepage}
+\centering
+\vspace*{3.2cm}
+{\Huge\bfseries Quadcopter Flight Dynamics\\[4pt] and Control\par}
+\vspace{0.6cm}
+{\Large Theory, mathematics and proof-of-concept design\par}
+\vspace{1.6cm}
+\begin{minipage}{0.78\textwidth}
+\centering\large
+A self-contained reference covering frames and attitude, rigid-body dynamics,
+rotors and motors, control allocation, state estimation, PID and classical
+control theory, cascaded flight-controller architecture, tuning, and the
+design of a Python simulator that implements every equation in the document.
+\end{minipage}
+\vfill
+{\large Working draft v0.1\\[2pt] 30 October 2026\par}
+\vspace{1.5cm}
+\end{titlepage}
+
+\tableofcontents
+
+\input{chapters/ch01_intro}
+\input{chapters/ch02_frames}
+\input{chapters/ch03_dynamics}
+\input{chapters/ch04_actuators}
+\input{chapters/ch05_allocation}
+\input{chapters/ch06_estimation}
+\input{chapters/ch07_control}
+\input{chapters/ch08_cascade}
+\input{chapters/ch09_tuning}
+\input{chapters/ch10_beyond}
+\input{chapters/ch11_simulation}
+\input{chapters/ch12_validation}
+
+\appendix
+\input{chapters/appA_notation}
+\input{chapters/appB_background}
+
+\input{chapters/bibliography}
+
+\end{document}

@@ -1,0 +1,72 @@
+\chapter{Control allocation (the mixer)}
+\label{ch:allocation}
+
+The controllers of \cref{ch:control,ch:cascade} compute a desired total thrust $T$ and torque $\vect\tau=(\tau_x,\tau_y,\tau_z)$.
+The mixer converts that \emph{wrench} into four motor commands. Because there are four rotors and four wrench components, the problem is square, and the mixing matrix of \cref{eq:mixer_forward} can be inverted exactly.
+
+\section{Inverting the mixer}
+
+\begin{keybox}{Result: mixer inverse}
+The rows of $\vect M$ are mutually orthogonal, so
+\begin{equation}
+\vect M^{-1}=\vect M^\top\vect D^{-1},\qquad
+\vect D=\diag\bigl(4,\ 4a^2,\ 4a^2,\ 4\kappa^2\bigr),
+\label{eq:Minv}
+\end{equation}
+and the required rotor thrusts are
+\begin{equation}
+\begin{aligned}
+T_1&=\tfrac14T+\tfrac{1}{4a}\tau_x-\tfrac{1}{4a}\tau_y-\tfrac{1}{4\kappa}\tau_z,\\
+T_2&=\tfrac14T+\tfrac{1}{4a}\tau_x+\tfrac{1}{4a}\tau_y+\tfrac{1}{4\kappa}\tau_z,\\
+T_3&=\tfrac14T-\tfrac{1}{4a}\tau_x+\tfrac{1}{4a}\tau_y-\tfrac{1}{4\kappa}\tau_z,\\
+T_4&=\tfrac14T-\tfrac{1}{4a}\tau_x-\tfrac{1}{4a}\tau_y+\tfrac{1}{4\kappa}\tau_z.
+\end{aligned}
+\label{eq:mixer_inv}
+\end{equation}
+\end{keybox}
+
+\begin{derivation}
+Denote the rows of $\vect M$ by $\vect m_1=(1,1,1,1)$, $\vect m_2=(a,a,-a,-a)$, $\vect m_3=(-a,a,a,-a)$ and $\vect m_4=(-\kappa,\kappa,-\kappa,\kappa)$. Direct computation gives $\vect m_j\!\cdot\!\vect m_k=0$ for $j\neq k$ (for example $\vect m_2\!\cdot\!\vect m_3=-a^2+a^2-a^2+a^2=0$) and $\lVert\vect m_1\rVert^2=4$, $\lVert\vect m_2\rVert^2=\lVert\vect m_3\rVert^2=4a^2$, $\lVert\vect m_4\rVert^2=4\kappa^2$. Hence $\vect M\vect M^\top=\vect D$, so $\vect M^{-1}=\vect M^\top\vect D^{-1}$. Each column of $\vect M$ then gives the coefficients of one $T_i$.
+\end{derivation}
+
+The orthogonality has a physical meaning: \emph{each axis can be commanded independently}. A roll command changes motors only in the pattern $(+,+,-,-)$, which has zero overlap with the thrust, pitch and yaw patterns, so roll cannot disturb the others at the allocation stage.
+After solving, each rotor thrust is converted to a motor-speed command:
+\begin{equation}
+\omega_{i,\mathrm{cmd}}=\sqrt{\frac{\max(T_i,0)}{k_T}} .
+\label{eq:cmd}
+\end{equation}
+
+\section{Saturation and desaturation}
+\label{sec:saturation}
+
+Rotor thrusts are limited to $0\le T_i\le T_{\max}$. \Cref{eq:mixer_inv} can request values outside this interval, for example when a large torque is demanded at high or low collective thrust.
+Simply clipping each $T_i$ independently is dangerous: it distorts the torque, because the individual clipped amounts do not preserve the pattern $(+,+,-,-)$, and can cause the vehicle to tumble.
+
+\subsection{Authority limits}
+
+For a pure roll command, \cref{eq:mixer_inv} gives $T_{1,2}=\frac T4+\frac{\tau_x}{4a}$ and $T_{3,4}=\frac T4-\frac{\tau_x}{4a}$. Requiring $0\le T_i\le T_{\max}$,
+\begin{equation}
+|\tau_x|\le a\,\min\bigl(T,\ 4T_{\max}-T\bigr).
+\label{eq:authority}
+\end{equation}
+At hover $T=mg$, so for the reference vehicle $|\tau_x|\le a\,mg=\SI{0.43}{N.m}$, giving a maximum roll acceleration of $a\,mg/J_{xx}\approx\SI{145}{rad/s^2}$. Authority is highest near mid-throttle and falls to zero at zero throttle (the lower limit binds) and at full throttle (the upper limit binds). This is why a quadcopter cannot control attitude in free fall with the motors off.
+
+\subsection{Preserving torque: collective shift}
+
+Adding a common offset $c$ to all four thrusts, $T_i\to T_i+c$, changes only the collective thrust (by $4c$) and leaves $\tau_x,\tau_y,\tau_z$ unchanged: the pattern vectors $\vect m_2,\vect m_3,\vect m_4$ are orthogonal to $\vect m_1=(1,1,1,1)$, so they sum to zero. This suggests a desaturation rule that \emph{sacrifices thrust, not attitude}:
+
+\begin{enumerate}
+  \item Compute $T_i$ from \cref{eq:mixer_inv}.
+  \item If $\max_iT_i>T_{\max}$, subtract $c_{\mathrm{hi}}=\max_iT_i-T_{\max}$ from all four.
+  \item If $\min_iT_i<0$, add $c_{\mathrm{lo}}=-\min_iT_i$ to all four. (If both limits are violated the commanded torque is unachievable; scale it down by $\lambda<1$ until feasible.)
+\end{enumerate}
+
+This is the idea behind the ``airmode'' option of racing firmware: when thrust is low, rather than letting one motor hit zero and losing control authority, the controller raises the thrust of all motors so attitude control continues. The price is a (small) change in altitude, which the outer loop corrects.
+
+\subsection{Yaw is sacrificed first}
+
+Yaw torque comes from tiny differences in reaction torque ($\kappa\approx0.016$\,m is much smaller than $a\approx0.09$\,m), so it requires a large rotor-speed spread per newton-metre, yet yaw is the least critical axis for stability. If shifting cannot satisfy the limits, the allocation reduces $\tau_z$ first, then thrust, and reduces roll and pitch last.
+
+\begin{pocbox}{mixer}
+\texttt{mixer.py} implements \cref{eq:mixer_inv} with the shift-then-scale desaturation above (and a flag to turn it off for studying saturation effects). The module returns the motor commands and a boolean \texttt{saturated}, which is also fed to the integrators as the anti-windup signal (\cref{sec:windup}). Test: \texttt{mix(M @ T) == T} to machine precision for any feasible $T$.
+\end{pocbox}

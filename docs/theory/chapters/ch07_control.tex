@@ -1,0 +1,244 @@
+\chapter{Control theory and PID}
+\label{ch:control}
+
+This chapter is the mathematical core of the document: it derives the PID law, the tools used to analyse it (the Laplace transform, transfer functions, stability criteria, frequency response), and the practical features of a discrete-time implementation (filtering, anti-windup, latency).
+Everything is first developed for a single axis, using the plant that the interactive simulation earlier in the conversation used, then applied in \cref{ch:cascade,ch:tuning} to the quadcopter.
+
+\section{The PID law}
+
+Let $r(t)$ be the reference, $y(t)$ the measured output and $e=r-y$ the error. The \emph{ideal parallel} PID controller computes the control signal
+\begin{equation}
+u(t)=\underbrace{K_p\,e(t)}_{\text{present}}+\underbrace{K_i\int_0^te(\xi)\,\dd\xi}_{\text{past}}+\underbrace{K_d\,\dot e(t)}_{\text{future (trend)}} .
+\label{eq:pid}
+\end{equation}
+The ``standard'' form used in the textbooks, $u=K_p\bigl(e+\tfrac1{T_i}\!\int e+T_d\dot e\bigr)$, has $K_i=K_p/T_i$ and $K_d=K_pT_d$; $T_i$ and $T_d$ are the integral and derivative \emph{times}.
+Intuitively, P pushes back in proportion to the current error; I accumulates past error until any constant offset is removed; D reacts to the \emph{rate} of error, which is a first-order prediction of the error $T_d$ seconds from now ($e(t+T_d)\approx e(t)+T_d\dot e$), so it damps.
+
+\section{The Laplace transform}
+\label{sec:laplace}
+
+\subsection{Definition and the properties we need}
+
+The Laplace transform of a signal $f(t)$, $t\ge0$, is $F(s)=\int_0^\infty f(t)e^{-st}\dd t$ with complex $s=\sigma+j\omega$.
+Differential equations with constant coefficients become algebraic equations. The properties used here are:
+\begin{center}
+\begin{tabular}{@{}ll@{}}
+\toprule
+Operation & Laplace transform (zero initial conditions) \\
+\midrule
+Linearity & $af_1+bf_2\ \to\ aF_1+bF_2$ \\
+Derivative & $\dot f\ \to\ sF(s)$ \\
+Integral & $\int_0^tf\,\dd\xi\ \to\ F(s)/s$ \\
+Delay & $f(t-T_d)\ \to\ e^{-sT_d}F(s)$ \\
+Final-value theorem & $\lim_{t\to\infty}f(t)=\lim_{s\to0}sF(s)$ (if the limit exists) \\
+Step $u_s(t)$ of height $A$ & $A/s$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+(For the derivative rule: $\int_0^\infty\dot f\,e^{-st}\dd t=[fe^{-st}]_0^\infty+s\int_0^\infty fe^{-st}\dd t=-f(0)+sF$.)
+
+\subsection{Transfer functions}
+
+For a linear time-invariant system with input $U(s)$ and output $Y(s)$, the \emph{transfer function} is $G(s)=Y(s)/U(s)$. A system is the ratio of polynomials $G(s)=N(s)/D(s)$; the roots of $N$ are \emph{zeros}, the roots of $D$ are \emph{poles}, and $D(s)=0$ is the \emph{characteristic equation}. The poles determine the natural modes $e^{p_kt}$ of the response.
+
+\section{The single-axis model}
+
+The roll axis in the linearised model \cref{eq:lin_rot} is a rotational double integrator driven by torque. Add a small aerodynamic damping coefficient $b$ (per unit inertia) and a constant disturbance torque $d$:
+\begin{equation}
+J\ddot\theta=u-b\,J\dot\theta+d
+\quad\Longrightarrow\quad
+\Theta(s)=\frac{1}{J\,s(s+b)}\bigl(U(s)+D(s)\bigr)=:G(s)\bigl(U+D\bigr).
+\label{eq:plant}
+\end{equation}
+The simulation shown earlier used $J=1$ (so gains are in units of $\mathrm{rad\,s^{-2}}$ per rad), $b=0.5\,\mathrm{s^{-1}}$ and $D(s)=-25/s\,(\text{deg/s}^2)$ from $t=\SI{2}{s}$.
+
+\subsection{Derivative on measurement}
+
+Differentiating the \emph{error} makes the controller react violently to a setpoint step (a ``derivative kick'': $\dot r$ is an impulse). The standard fix is to differentiate the \emph{measurement} instead, giving
+\begin{equation}
+u=K_p\,e+K_i\!\int e\,\dd t-K_d\,\dot y,
+\qquad
+U(s)=\Bigl(K_p+\frac{K_i}{s}\Bigr)\bigl(R(s)-Y(s)\bigr)-K_d\,sY(s).
+\label{eq:pid_dom}
+\end{equation}
+For a constant reference, $\dot e=-\dot y$ so the behaviour is identical.
+
+\subsection{Closed-loop transfer functions}
+
+Substitute \cref{eq:pid_dom} into \cref{eq:plant} (with $J=1$) and multiply by $s$:
+\begin{equation}
+\Theta(s)=\frac{K_ps+K_i}{\chi(s)}\,R(s)+\frac{s}{\chi(s)}\,D(s),\qquad
+\boxed{\chi(s)=s^3+(b+K_d)\,s^2+K_p\,s+K_i}.
+\label{eq:closedloop}
+\end{equation}
+The characteristic polynomial $\chi(s)$ is the denominator for \emph{both} paths, so its roots (the closed-loop poles) set the dynamics of reference tracking and disturbance rejection alike. Each gain has a clear structural role: $K_d$ adds damping to the $s^2$ coefficient, $K_p$ sets stiffness, and $K_i$ enters only at $s^0$.
+
+\subsection{Steady-state error: why integral action is needed}
+
+For a constant disturbance $D(s)=D_0/s$, apply the final-value theorem to \cref{eq:closedloop}:
+\begin{equation}
+\theta_{ss}=\lim_{s\to0}s\cdot\frac{s}{\chi(s)}\cdot\frac{D_0}{s}=\lim_{s\to0}\frac{s\,D_0}{\chi(s)}.
+\end{equation}
+\begin{itemize}
+  \item If $K_i\ne0$, $\chi(0)=K_i\ne0$, so $\theta_{ss}=0$: the disturbance is rejected completely.
+  \item If $K_i=0$, $\chi(s)\approx K_ps$ near zero, so $\theta_{ss}=D_0/K_p$: a permanent offset, inversely proportional to the P gain.
+\end{itemize}
+This is the P-only curve in \cref{fig:pid_terms}: after the disturbance at $t=\SI{2}{s}$ it settles at an offset of magnitude $|D_0|/K_p=25/60\approx\SI{0.42}{\degree}$, while the PID curve returns to the setpoint because the I term (right panel) slowly winds up until it cancels $D_0$ exactly.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=\textwidth]{figs/fig_pid_terms.pdf}
+\caption{Single-axis simulation: step to \SI{10}{\degree} at $0.2$\,s and constant disturbance at $2$\,s ($K_p=60$, $K_d=8$, $K_i=30$ where used). Left: P-only rings and leaves an offset; adding D damps; adding I removes the offset. Right: command contributions for the PID case. The I term converges to the value that cancels the disturbance.}
+\label{fig:pid_terms}
+\end{figure}
+
+\section{Second-order response (the PD case)}
+\label{sec:secondorder}
+
+Setting $K_i=0$ in \cref{eq:closedloop} and cancelling the common pole at the origin leaves a standard second-order system
+\begin{equation}
+\frac{\Theta(s)}{R(s)}=\frac{K_p}{s^2+(b+K_d)s+K_p}=\frac{\omega_n^2}{s^2+2\zeta\omega_ns+\omega_n^2},\qquad
+\omega_n=\sqrt{K_p},\quad \zeta=\frac{b+K_d}{2\sqrt{K_p}} .
+\label{eq:secondorder}
+\end{equation}
+$\omega_n$ is the natural frequency (stiffness) and $\zeta$ the damping ratio. \emph{This is the single most useful picture for tuning}: raising $K_p$ raises $\omega_n$ but \emph{lowers} $\zeta$ (more ringing), while raising $K_d$ raises $\zeta$.
+
+\subsection{Step response, overshoot and settling time}
+
+For $0<\zeta<1$ the poles are $s=-\zeta\omega_n\pm j\omega_d$ with $\omega_d=\omega_n\sqrt{1-\zeta^2}$.
+
+\begin{derivation}
+The unit-step response is $\Theta(s)=\frac{\omega_n^2}{s(s^2+2\zeta\omega_ns+\omega_n^2)}$. Partial fractions and inverse transform give
+\[
+\theta(t)=1-\frac{e^{-\zeta\omega_nt}}{\sqrt{1-\zeta^2}}\sin(\omega_dt+\varphi),\qquad \varphi=\arccos\zeta .
+\]
+The peak occurs where $\dot\theta=0$, i.e.\ $\sin\omega_dt=0$, so the first peak is at $t_p=\pi/\omega_d$. Substituting $t_p$ (where $\sin(\omega_dt_p+\varphi)=-\sin\varphi=-\sqrt{1-\zeta^2}$):
+\begin{equation}
+M_p=\theta(t_p)-1=\exp\!\Bigl(-\frac{\pi\zeta}{\sqrt{1-\zeta^2}}\Bigr).
+\label{eq:overshoot}
+\end{equation}
+The envelope $e^{-\zeta\omega_nt}$ falls to $2\%$ when $\zeta\omega_nt\approx4$, so the settling time is $t_s\approx4/(\zeta\omega_n)$.
+\end{derivation}
+Useful values: $\zeta=0.5\Rightarrow M_p=16\%$; $\zeta=0.7\Rightarrow M_p=4.6\%$; $\zeta=1\Rightarrow0\%$. A design target of $\zeta\approx0.7$ is the usual compromise between speed and overshoot.
+
+\section{Stability}
+\label{sec:stability}
+
+\begin{definition}[Bounded-input bounded-output stability]
+A linear time-invariant system is BIBO stable iff all poles lie strictly in the open left half of the complex plane, $\operatorname{Re}p_k<0$.
+\end{definition}
+Each pole contributes a mode $e^{p_kt}$ which decays only if $\operatorname{Re}p_k<0$.
+
+\subsection{Routh--Hurwitz criterion for a cubic}
+
+Computing roots of $\chi(s)$ symbolically is awkward, but the stability \emph{boundary} can be found in closed form. For $\chi(s)=a_3s^3+a_2s^2+a_1s+a_0$ with all $a_i>0$, the system is stable iff $a_2a_1>a_3a_0$.
+
+\begin{derivation}
+As parameters vary continuously, a pole can cross from the left to the right half-plane only by passing through the imaginary axis. A real pole crossing at $s=0$ requires $a_0=0$, excluded when $a_0>0$. A complex pair crossing at $s=\pm j\omega$ requires
+\[
+-a_3j\omega^3-a_2\omega^2+a_1j\omega+a_0=0\quad\Longrightarrow\quad a_0=a_2\omega^2,\ \ a_1=a_3\omega^2 .
+\]
+Eliminating $\omega^2$ gives the boundary $a_2a_1=a_3a_0$. Checking a stable example ($s^3+3s^2+3s+1=(s+1)^3$: $a_2a_1=9>1$) shows the stable side is $a_2a_1>a_3a_0$.
+\end{derivation}
+
+For our \cref{eq:closedloop}, $a_3=1,a_2=b+K_d,a_1=K_p,a_0=K_i$ so
+\begin{equation}
+\boxed{(b+K_d)\,K_p>K_i}.
+\label{eq:routh_pid}
+\end{equation}
+\emph{The integral gain is limited by the product of damping and stiffness.} With $b=0.5$, $K_d=8$, $K_p=60$ the bound is $K_i<510$; numerically, $K_i=459$ gives a slowly decaying oscillation (pole real part $-0.20$) and $K_i=561$ an unstable one (real part $+0.18$).
+
+\section{Frequency response, gain and phase margin}
+\label{sec:margins}
+
+\subsection{Loop transfer function}
+
+Breaking the feedback loop at the plant input gives the loop transfer function $L(s)=C(s)G(s)$, so the closed-loop transfer functions are the \emph{complementary sensitivity} $T(s)=L/(1+L)$ (reference to output) and the \emph{sensitivity} $S(s)=1/(1+L)$ (disturbance to output), with $S+T=1$. Evaluating $L(j\omega)$ for $\omega>0$ gives the Bode plot (magnitude in dB and phase in degrees against $\log\omega$).
+
+\subsection{Margins}
+
+The Nyquist criterion says that, when $L$ has no right-half-plane poles, the closed loop is stable iff the curve $L(j\omega)$ does not encircle $-1$. Two numbers measure how close it comes:
+\begin{itemize}
+  \item \textbf{Phase margin} $\mathrm{PM}=180^\circ+\angle L(j\omega_c)$, where $\omega_c$ is the gain crossover $|L(j\omega_c)|=1$ (0\,dB).
+  \item \textbf{Gain margin} $\mathrm{GM}=1/|L(j\omega_{pc})|$, where $\omega_{pc}$ is the phase crossover $\angle L(j\omega_{pc})=-180^\circ$.
+\end{itemize}
+A phase margin of about $60^\circ$ corresponds to a well-damped loop; for the standard second-order loop $\mathrm{PM}\approx100^\circ\zeta$ for $\zeta\lesssim0.6$.
+Typical targets are $\mathrm{PM}\ge45$--$60^\circ$ and $\mathrm{GM}\ge6$--\SI{10}{dB}. Larger margins tolerate model error (a heavier battery, a worn propeller) without instability.
+
+\subsection{Effect of lag and delay}
+
+Real loops are not ideal. If the loop contains a motor lag $1/(\tau_ms+1)$ and a pure delay $e^{-sT_d}$ (sampling, filtering, ESC update),
+\begin{equation}
+L(s)=\frac{K_\omega}{Js}\cdot\frac{1}{\tau_ms+1}\cdot e^{-sT_d}.
+\label{eq:Lreal}
+\end{equation}
+Both elements leave the magnitude near unity at low frequency but subtract phase: the lag removes $\arctan(\omega\tau_m)$ and the delay $\omega T_d$ radians. At the crossover $\omega_c$,
+\begin{equation}
+\boxed{\mathrm{PM}(\omega_c)=90^\circ-\arctan(\omega_c\tau_m)-\omega_cT_d\cdot\frac{180^\circ}{\pi}}.
+\label{eq:pmdelay}
+\end{equation}
+This single equation is the reason that high crossover frequency is expensive. For the reference vehicle ($\tau_m=\SI{20}{ms}$, $T_d=\SI{3}{ms}$) a crossover of $\omega_c=\SI{24}{rad/s}$ gives $\mathrm{PM}\approx60^\circ$, and at $\SI{40}{rad/s}$ it falls to $44^\circ$ (\cref{fig:bode}). Reducing latency and motor lag is the only way to raise the usable bandwidth.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.85\textwidth]{figs/fig_bode.pdf}
+\caption{Bode plot of the rate loop $L(s)=K_\omega/(Js)\cdot e^{-sT_d}/(\tau_ms+1)$ for the reference vehicle with $K_\omega=0.080$\,N\,m\,s/rad. The ideal integrator (dashed) has $-90^\circ$ phase and infinite gain margin; motor lag and delay (solid) give a finite phase margin of $60^\circ$ at $\SI{24}{rad/s}$ and a gain margin of $22$\,dB.}
+\label{fig:bode}
+\end{figure}
+
+\section{Discrete-time PID}
+\label{sec:discretepid}
+
+A flight controller runs at a fixed rate $f_s=1/\Delta t$. The continuous law \cref{eq:pid} must be discretised.
+
+\subsection{Discretisation}
+
+With samples $e_k=e(k\Delta t)$ and backward differences,
+\begin{equation}
+I_k=I_{k-1}+K_i\,e_k\,\Delta t,\qquad
+D_k=-K_d\,\frac{y_k-y_{k-1}}{\Delta t},\qquad
+u_k=K_pe_k+I_k+D_k .
+\label{eq:pid_disc}
+\end{equation}
+(Trapezoidal integration, $I_k=I_{k-1}+K_i\Delta t\,\tfrac{e_k+e_{k-1}}2$, is slightly more accurate; for the loop rates used here the difference is negligible.)
+Sampling with a zero-order hold adds an effective delay of $\Delta t/2$: the hold has transfer function $(1-e^{-s\Delta t})/(s\Delta t)\approx e^{-s\Delta t/2}$, which contributes to $T_d$ in \cref{eq:pmdelay}.
+
+\subsection{Noise and the D-term filter}
+
+Differentiation amplifies high-frequency noise: the term $K_ds$ has gain $K_d\omega$, which rises without bound. A gyro noise of standard deviation $\sigma_n$ per sample at rate $f_s$ yields derivative noise $\approx K_d\sigma_n\sqrt2\,f_s$, which is huge at kilohertz rates and saturates or overheats motors. The remedy is to low-pass the derivative with a first-order filter of cutoff $f_c$:
+\begin{equation}
+\tilde D_k=\tilde D_{k-1}+\alpha\,(D_k-\tilde D_{k-1}),\qquad \alpha=\frac{\Delta t}{\Delta t+1/(2\pi f_c)} .
+\label{eq:dfilter}
+\end{equation}
+This adds phase lag $\arctan(f/f_c)$ at frequency $f$, so $f_c$ must be placed well above the loop crossover but well below the noise band.
+
+\subsection{Setpoint weighting and feedforward}
+
+Two additions improve reference tracking without affecting disturbance rejection. A \emph{feedforward} term $K_f\dot r$ moves the actuator at the same time as the reference rather than waiting for error to build up, and \emph{setpoint weighting} replaces $K_pe$ by $K_p(\beta r-y)$ with $0\le\beta\le1$ to soften the reaction to steps. Both change only the numerator of the reference path, not $\chi(s)$.
+
+\section{Actuator saturation and integral windup}
+\label{sec:windup}
+
+Real actuators saturate. If the output $u$ is clipped to $u_{\mathrm{sat}}=\operatorname{clip}(u,-u_{\max},u_{\max})$ while the integrator keeps accumulating error, the integral state grows far beyond what is useful. When the error finally changes sign, the large stored value must be unwound, producing large overshoot (\emph{integral windup}, \cref{fig:windup}).
+
+Two standard remedies:
+\begin{itemize}
+  \item \textbf{Clamping (conditional integration).} Stop integrating whenever the output is saturated \emph{and} the error would push it further into saturation: skip the update $I\leftarrow I+K_ie\Delta t$ if $u\ne u_{\mathrm{sat}}$ and $\operatorname{sgn}(e)=\operatorname{sgn}(u)$.
+  \item \textbf{Back-calculation.} Feed the saturation error back to the integrator,
+  \begin{equation}
+  \dot I=K_i\,e+K_b\,(u_{\mathrm{sat}}-u),
+  \label{eq:backcalc}
+  \end{equation}
+  so that $I$ is pulled back until $u$ comes within limits. Here $K_b=1/T_t$ sets how fast, with a ``tracking time'' $T_t$ commonly chosen between $\sqrt{T_iT_d}$ and $T_i$ (\cref{fig:windup} uses $T_t=\SI{50}{ms}$).
+\end{itemize}
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=\textwidth]{figs/fig_windup.pdf}
+\caption{Step of \SI{60}{\degree} with a torque limit. Without anti-windup (red) the integral state grows during the long saturated phase and the response overshoots; clamping and back-calculation keep the integral small and the response well behaved.}
+\label{fig:windup}
+\end{figure}
+
+\begin{pocbox}{PID implementation}
+\texttt{controllers.py} contains a single \texttt{PID} class implementing \cref{eq:pid_disc} with: derivative on measurement, a first-order D-term filter \cref{eq:dfilter}, optional feedforward, back-calculation anti-windup \cref{eq:backcalc} driven by the mixer's \texttt{saturated} flag, and output limits. All rate, attitude, velocity and position loops reuse this class with different gains, so analytical results from this chapter apply uniformly.
+\end{pocbox}

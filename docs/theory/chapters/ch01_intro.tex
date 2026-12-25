@@ -1,0 +1,112 @@
+\chapter{Goals, scope and conventions}
+\label{ch:intro}
+
+\section{Purpose of this document}
+
+This document is the specification for a proof-of-concept (PoC) quadcopter simulator and flight controller.
+It has two jobs.
+First, it is a \emph{theory reference}: every equation that the simulator implements is derived here from first principles, so nothing in the code is a black box.
+Second, it is a \emph{design document}: it states which models, parameters, loop rates and tests the PoC will use, so that the code can be written, checked and later ported to C++ or Rust against a fixed reference.
+
+The PoC has five goals.
+\begin{enumerate}[label=\textbf{G\arabic*.}]
+  \item Simulate the full six-degree-of-freedom rigid-body motion of a quadcopter, including motor dynamics and saturation.
+  \item Implement a realistic sensor and estimation chain (noisy, biased IMU; attitude estimator).
+  \item Implement a complete cascaded controller: rate $\to$ attitude $\to$ velocity $\to$ position, with altitude hold.
+  \item Reproduce, in simulation, the qualitative behaviours that make real tuning difficult: motor lag, latency, noise amplification by the D term, integral windup, actuator saturation.
+  \item Be structured so that the controller module can later be replaced by C++ or Rust code running on a microcontroller without changing its mathematical definition.
+\end{enumerate}
+
+\section{What is and is not modelled}
+
+\begin{center}
+\begin{tabular}{@{}p{0.46\textwidth}p{0.46\textwidth}@{}}
+\toprule
+\textbf{In scope} & \textbf{Out of scope (initially)} \\
+\midrule
+Rigid body, 6 DOF, symmetric X frame & Structural flexibility, frame vibration modes \\
+Quadratic thrust and drag-torque model & Blade flapping, translational lift, ground effect, propeller wash interaction \\
+First-order motor and ESC lag, saturation & Battery sag and ESC commutation detail (parameterised by one lag constant) \\
+Gyro/accelerometer noise, bias random walk & Magnetometer, GPS, optical flow, barometer detail \\
+Linear body drag (optional) & Wind turbulence models (constant gusts only) \\
+Constant-rate sampling with fixed latency & Jitter, dropped samples, bus protocols \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+These exclusions are deliberate.
+Each excluded effect can be added later as a self-contained extension, and none of them changes the structure of the control problem.
+
+\section{Conventions}
+\label{sec:conventions}
+
+\subsection{Frames, axes and signs}
+
+\begin{itemize}
+  \item \textbf{World frame $\mathcal W$.} East-North-Up style: $x$ and $y$ horizontal, $z$ pointing \emph{up}. Gravity is $-g\,\ez$ with $g = \SI{9.81}{m/s^2}$.
+  \item \textbf{Body frame $\mathcal B$.} Fixed to the vehicle at its centre of mass. $x$ points forward, $y$ points left, $z$ points up (normal to the rotor plane, along the direction of positive thrust). This is the \emph{forward-left-up} (FLU) convention.
+  \item \textbf{Handedness.} Both frames are right-handed. Positive rotation about an axis is anticlockwise when looking towards the origin from the positive end of that axis.
+  \item \textbf{Euler angles.} Roll $\phi$ about $x$, pitch $\theta$ about $y$, yaw $\psi$ about $z$, composed in the aerospace $Z$-$Y$-$X$ order (\cref{sec:euler}). Because $y$ is left and $z$ is up, \emph{positive pitch is nose down}, which tilts the thrust vector forward.
+  \item \textbf{Vector notation.} Bold lowercase for vectors, bold uppercase for matrices. A subscript $\mathcal B$ or $\mathcal W$ names the frame a vector is expressed in; unlabelled vectors are in the frame stated in context. Angular velocity $\vect\omega$ is, unless stated otherwise, the angular velocity of $\mathcal B$ relative to $\mathcal W$ \emph{expressed in $\mathcal B$}, with components $(p,q,r)$.
+  \item \textbf{Units.} SI throughout: metres, kilograms, seconds, radians, newtons, newton-metres. Degrees appear only in plots and in prose, and are always labelled.
+\end{itemize}
+
+\subsection{Complete notation}
+
+All symbols are collected in \cref{app:notation}.
+
+\section{Reference vehicle}
+\label{sec:refvehicle}
+
+The PoC is parameterised by a single configuration file.
+The numbers in \cref{tab:vehicle} describe a plausible small (roughly 5-inch class) quadcopter and are used for every worked example in this document.
+They are illustrative, not measured; \cref{ch:validation} describes how to replace them with measured values when real hardware exists.
+
+\begin{table}[ht]
+\centering
+\caption{Reference vehicle parameters used throughout the document.}
+\label{tab:vehicle}
+\begin{tabular}{@{}llll@{}}
+\toprule
+\textbf{Quantity} & \textbf{Symbol} & \textbf{Value} & \textbf{Notes} \\
+\midrule
+Mass & $m$ & \SI{0.50}{kg} & \\
+Motor distance from centre & $\ell$ & \SI{0.125}{m} & \\
+Axis offset $\ell/\sqrt2$ & $a$ & \SI{0.0884}{m} & motors at $(\pm a,\pm a)$ \\
+Roll/pitch inertia & $J_{xx}=J_{yy}$ & \SI{3.0e-3}{kg.m^2} & \\
+Yaw inertia & $J_{zz}$ & \SI{5.5e-3}{kg.m^2} & \\
+Thrust coefficient & $k_T$ & \SI{3.0e-7}{N.s^2/rad^2} & $T=k_T\omega^2$ \\
+Drag-torque coefficient & $k_Q$ & \SI{4.8e-9}{N.m.s^2/rad^2} & $Q=k_Q\omega^2$ \\
+Torque-to-thrust ratio & $\kappa=k_Q/k_T$ & \SI{0.016}{m} & \\
+Motor time constant & $\tau_m$ & \SI{0.020}{s} & first-order lag \\
+Maximum motor speed & $\omega_{\max}$ & \SI{3000}{rad/s} & \\
+\midrule
+\multicolumn{4}{@{}l}{\textit{Derived quantities}} \\
+Hover thrust per motor & $mg/4$ & \SI{1.226}{N} & \\
+Hover motor speed & $\omega_h$ & \SI{2022}{rad/s} & about \SI{19300}{rpm} \\
+Maximum thrust per motor & $T_{\max}$ & \SI{2.70}{N} & \\
+Thrust-to-weight ratio & & $2.2$ & $4T_{\max}/(mg)$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{How the chapters map to the code}
+
+\begin{table}[ht]
+\centering
+\caption{Chapter-to-module map. Each module is verified against the stated invariant (\cref{ch:sim,ch:validation}).}
+\label{tab:map}
+\begin{tabular}{@{}llp{0.42\textwidth}@{}}
+\toprule
+\textbf{Chapters} & \textbf{PoC module} & \textbf{Key check} \\
+\midrule
+\ref{ch:frames} & \texttt{attitude.py} & $\vect R\vect R^\top=\vect I$, $\lVert\vect q\rVert=1$ preserved \\
+\ref{ch:dynamics} & \texttt{dynamics.py} & energy and angular-momentum conservation when torque-free \\
+\ref{ch:actuators} & \texttt{motor.py} & step response has time constant $\tau_m$ \\
+\ref{ch:allocation} & \texttt{mixer.py} & mixer round trip is the identity \\
+\ref{ch:estimation} & \texttt{sensors.py}, \texttt{estimator.py} & bias converges; error variance matches theory \\
+\ref{ch:control}--\ref{ch:tuning} & \texttt{controllers.py} & measured overshoot and margins match analysis \\
+\ref{ch:sim} & \texttt{sim.py} & integrator error slopes (\cref{fig:integrators}) \\
+\bottomrule
+\end{tabular}
+\end{table}

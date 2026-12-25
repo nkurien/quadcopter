@@ -1,0 +1,150 @@
+\chapter{Cascaded flight-controller architecture}
+\label{ch:cascade}
+
+The linearised quadcopter has a fourth-order chain from torque to lateral position (\cref{eq:lin_tf}).
+A single PID loop around four integrators in series cannot be robustly stabilised, because each integrator contributes $-90^\circ$ of phase.
+Flight controllers therefore use a \emph{cascade}: nested loops, each controlling one double integrator or one integrator, with the output of the outer loop acting as the reference of the inner one.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[>=Stealth,node distance=0pt,
+  blk/.style={draw,rounded corners=2pt,minimum height=9.5mm,minimum width=26mm,align=center,font=\footnotesize,fill=cBlue!7},
+  plant/.style={draw,rounded corners=2pt,minimum height=9.5mm,minimum width=26mm,align=center,font=\footnotesize,fill=black!6},
+  est/.style={draw,rounded corners=2pt,minimum height=8mm,minimum width=48mm,align=center,font=\footnotesize,fill=cAqua!10},
+  lab/.style={font=\scriptsize,midway,above,inner sep=1.5pt}]
+  \node[blk] (pos) at (0,0) {Position\\P loop};
+  \node[blk] (vel) at (3.5,0) {Velocity\\PID loop};
+  \node[blk] (thr) at (7.0,0) {Thrust vector\\$\to$ attitude ref.};
+  \node[blk] (att) at (10.5,0) {Attitude\\P loop};
+  \node[blk] (rate) at (10.5,-2.6) {Rate\\PID loop};
+  \node[blk] (mix) at (7.0,-2.6) {Mixer};
+  \node[plant] (mot) at (3.5,-2.6) {Motors\\$+$ rigid body};
+  \node[est] (est) at (5.25,-4.5) {Sensors and estimator};
+  \draw[<-] (pos.west) -- ++(-0.9,0) node[above,font=\scriptsize,pos=0.55] {$\vect p_{\mathrm{ref}}$};
+  \draw[->] (pos.east) -- (vel.west) node[lab] {$\vect v_{\mathrm{ref}}$};
+  \draw[->] (vel.east) -- (thr.west) node[lab] {$\vect a_{\mathrm{des}}$};
+  \draw[->] (thr.east) -- (att.west) node[lab] {$\vect q_{\mathrm{ref}}$};
+  \draw[->] (thr.south) -- ++(0,-0.75) node[right,font=\scriptsize,pos=0.6] {$T$} -| ([xshift=-4mm]mix.north);
+  \draw[->] (att.south) -- (rate.north) node[midway,right,font=\scriptsize] {$\vect\omega_{\mathrm{ref}}$};
+  \draw[->] (rate.west) -- (mix.east) node[lab] {$\vect\tau$};
+  \draw[->] (mix.west) -- (mot.east) node[lab] {$\omega_{i,\mathrm{cmd}}$};
+  \draw[->] (mot.south) -- (mot.south |- est.north) node[midway,right,font=\scriptsize] {IMU, position sensor};
+  \draw[dashed,cAqua!70!black] (est.east) -- (12.4,-4.5) -- (12.4,1.05) -- (0,1.05);
+  \foreach \x in {0,3.5,7.0,10.5} \draw[->,dashed,cAqua!70!black] (\x,1.05) -- (\x,0.475);
+  \draw[->,dashed,cAqua!70!black] (12.4,-2.6) -- (rate.east);
+  \node[font=\scriptsize,cAqua!60!black,anchor=south west] at (0.1,1.05) {estimated state $\hat{\vect x}$ feeds every loop};
+\end{tikzpicture}
+\caption{Cascaded controller. Each layer's output is the next layer's reference; typical loop bandwidths fall by a factor of 3--5 from one layer to the next (rate $\approx\SI{24}{rad/s}$, attitude $\approx\SI{8}{rad/s}$, velocity $\approx\SI{2}{rad/s}$, position $\approx\SI{0.5}{rad/s}$ for the reference tuning of \cref{ch:tuning}).}
+\label{fig:cascade}
+\end{figure}
+
+\section{Why a bandwidth ratio is needed}
+
+An outer loop treats the inner loop as an instantaneous actuator. That approximation is valid only if the inner loop is much faster.
+Suppose the inner (rate) loop closes to a first-order lag with time constant $\tau_c$, and the outer (attitude) loop is a pure proportional gain $K_\phi$ acting on a kinematic integrator $\dot\phi=p$.
+
+\begin{derivation}
+Rate loop: plant $p/\tau_x=1/(J_{xx}s)$ with proportional controller $K_\omega$ gives
+\[
+\frac{p}{p_{\mathrm{ref}}}=\frac{K_\omega/(J_{xx}s)}{1+K_\omega/(J_{xx}s)}=\frac{1}{\tau_cs+1},\qquad\tau_c=\frac{J_{xx}}{K_\omega}.
+\]
+Attitude loop: $\phi=p/s$ and $p_{\mathrm{ref}}=K_\phi(\phi_{\mathrm{ref}}-\phi)$, so $L(s)=\dfrac{K_\phi}{s(\tau_cs+1)}$ and
+\[
+\frac{\phi}{\phi_{\mathrm{ref}}}=\frac{K_\phi}{\tau_cs^2+s+K_\phi}
+=\frac{\omega_n^2}{s^2+2\zeta\omega_ns+\omega_n^2},\qquad \omega_n^2=\frac{K_\phi}{\tau_c},\ \ \zeta=\frac{1}{2\sqrt{K_\phi\tau_c}} .
+\]
+\end{derivation}
+\begin{keybox}{Result: cascade bandwidth rule}
+The outer-loop damping is $\zeta=1/(2\sqrt{K_\phi\tau_c})$, so to keep $\zeta\ge0.7$ requires
+\begin{equation}
+K_\phi\le\frac{1}{4\zeta^2\tau_c}\approx\frac{0.5}{\tau_c}.
+\label{eq:cascade_rule}
+\end{equation}
+\end{keybox}
+For $K_\phi\tau_c=0.25$ the loop is critically damped ($\zeta=1$); at $K_\phi\tau_c=1$ it has $\zeta=0.5$ and $16\%$ overshoot (\cref{fig:cascade_ratio}). The practical rule: \emph{choose the outer loop bandwidth at most about half the inner loop bandwidth, preferably a third to a quarter}. Exactly the same argument bounds each successive pair of loops. Doubling the outer gain without retuning the inner one is a common reason that a tuned vehicle begins to oscillate slowly.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.62\textwidth]{figs/fig_cascade.pdf}
+\caption{Step response of the attitude loop for different products $K_\phi\tau_c$ (time normalised by $\tau_c$). Larger outer gain relative to the inner-loop speed gives more overshoot, in agreement with $\zeta=1/(2\sqrt{K_\phi\tau_c})$.}
+\label{fig:cascade_ratio}
+\end{figure}
+
+\section{Rate loop (innermost)}
+
+The rate loop controls angular velocity on each axis:
+\begin{equation}
+\vect\tau=\vect K_\omega\bigl(\vect\omega_{\mathrm{ref}}-\vect\omega\bigr)+\vect K_{i\omega}\int\bigl(\vect\omega_{\mathrm{ref}}-\vect\omega\bigr)\dd t-\vect K_{d\omega}\dot{\tilde{\vect\omega}} ,
+\label{eq:rateloop}
+\end{equation}
+a PID on the (filtered) gyro signal with diagonal gain matrices, one gain triple per axis. Because $\vect\omega$ is the \emph{body-frame} rate, the loop has no kinematic nonlinearity: the plant is $\inertia\dot{\vect\omega}=\vect\tau-\vect\omega\times\inertia\vect\omega$. The gyroscopic term can be cancelled by adding $\vect\omega\times\inertia\vect\omega$ to $\vect\tau$ (model-based feedforward), which is optional for aggressive flight.
+
+\section{Attitude loop}
+\label{sec:attq}
+
+\subsection{Quaternion error}
+
+To command a rotation between the current attitude $\vect q$ and a reference $\vect q_{\mathrm{ref}}$ without singularities, define the \emph{error quaternion}
+\begin{equation}
+\vect q_e=\vect q\qc\qmul\vect q_{\mathrm{ref}}=(w_e,\vect u_e) ,
+\end{equation}
+which is the rotation (expressed in the body frame) that takes the current attitude to the reference. If the error is a small rotation $\vect\delta$ about a body axis, \cref{eq:q_axisangle} gives $\vect q_e\approx(1,\tfrac12\vect\delta)$, so $\vect\delta\approx2\vect u_e$.
+
+\subsection{Proportional law and the shortest path}
+
+A proportional rate command that rotates toward the reference is $\vect\omega_{\mathrm{ref}}=K_\phi\vect\delta=2K_\phi\vect u_e$.
+Because $\vect q$ and $-\vect q$ are the same rotation, $\vect q_e$ may have $w_e<0$, in which case $\vect u_e$ points along the \emph{long} way around. The fix is to flip the sign:
+\begin{equation}
+\boxed{\vect\omega_{\mathrm{ref}}=2K_\phi\,\sgn(w_e)\,\vect u_e},\qquad \sgn(0):=1 .
+\label{eq:attq}
+\end{equation}
+Unlike an Euler-angle controller, this is valid for any attitude, including inverted; it closely follows the attitude law of PX4's multicopter controller. Yaw is often given a smaller gain than roll and pitch because yaw torque authority is lower (\cref{sec:saturation}); this is done by scaling the third component of $\vect u_e$.
+
+\section{Thrust vector and the reference attitude}
+\label{sec:thrustvec}
+
+The position and velocity loops produce a desired world-frame acceleration $\vect a_{\mathrm{des}}$. The quadcopter can generate acceleration only through the thrust vector, so $\vect a_{\mathrm{des}}$ must be converted into a total thrust and a reference attitude. From \cref{eq:trans} without drag,
+\begin{equation}
+T\,\vect R\ez=m\bigl(\vect a_{\mathrm{des}}+g\,\ez\bigr)=:\vect F_{\mathrm{des}} .
+\label{eq:Fdes}
+\end{equation}
+Taking norms gives the thrust magnitude, and the direction of $\vect F_{\mathrm{des}}$ is the desired body $z$ axis:
+\begin{equation}
+T=\lVert\vect F_{\mathrm{des}}\rVert\ \ \ (\text{or } \vect F_{\mathrm{des}}\!\cdot\!\vect R\ez\ \text{in tilt-compensated form}),\qquad
+\vect z_{B,\mathrm{des}}=\frac{\vect F_{\mathrm{des}}}{\lVert\vect F_{\mathrm{des}}\rVert}.
+\label{eq:Tzdes}
+\end{equation}
+For small angles, the vertical component of \cref{eq:Fdes} gives $T\cth\cph=m(a_{z,\mathrm{des}}+g)$, i.e.\ the thrust is \emph{increased by $1/(\cth\cph)$} when tilted so that the vertical acceleration is unchanged.
+
+\begin{derivation}
+This fixes only the third axis. The remaining degree of freedom is the heading, set by a desired yaw $\psi_{\mathrm{des}}$. Define $\vect x_C=(\cos\psi_{\mathrm{des}},\sin\psi_{\mathrm{des}},0)$. Then
+\begin{equation}
+\vect y_{B,\mathrm{des}}=\frac{\vect z_{B,\mathrm{des}}\times\vect x_C}{\lVert\vect z_{B,\mathrm{des}}\times\vect x_C\rVert},\qquad
+\vect x_{B,\mathrm{des}}=\vect y_{B,\mathrm{des}}\times\vect z_{B,\mathrm{des}},\qquad
+\vect R_{\mathrm{des}}=\bigl[\vect x_{B,\mathrm{des}}\ \ \vect y_{B,\mathrm{des}}\ \ \vect z_{B,\mathrm{des}}\bigr].
+\label{eq:Rdes}
+\end{equation}
+By construction the three columns are unit length and mutually orthogonal and form a right-handed set ($\vect x\times\vect y=\vect z$), so $\vect R_{\mathrm{des}}\in SO(3)$. The first column is the projection of $\vect x_C$ onto the plane perpendicular to $\vect z_{B,\mathrm{des}}$, which is as close as possible to the commanded heading. The construction is singular only when $\vect z_{B,\mathrm{des}}\parallel\vect x_C$, i.e.\ the thrust vector points exactly along the heading direction, a vehicle on its side.
+\end{derivation}
+Converting $\vect R_{\mathrm{des}}$ to $\vect q_{\mathrm{ref}}$ gives the reference for \cref{eq:attq}.
+
+\section{Velocity and position loops}
+
+\subsection{Outer loops as double integrators}
+
+With attitude tracked quickly, the translational dynamics reduce to $\ddot{\vect p}=\vect a_{\mathrm{des}}$ (a double integrator). A cascade of two proportional/PI stages is appropriate:
+\begin{equation}
+\vect v_{\mathrm{ref}}=K_{pp}\,(\vect p_{\mathrm{ref}}-\vect p),\qquad
+\vect a_{\mathrm{des}}=K_{vp}(\vect v_{\mathrm{ref}}-\vect v)+K_{vi}\!\int(\vect v_{\mathrm{ref}}-\vect v)\dd t+\vect a_{\mathrm{ff}} .
+\label{eq:poscascade}
+\end{equation}
+Applying the cascade rule \cref{eq:cascade_rule} to the pair (velocity, position) gives $K_{pp}\lesssim K_{vp}/4$.
+The integral term in the velocity loop learns the constant acceleration that balances drag or wind. Altitude follows the same structure on the $z$ axis, with $a_z$ entering \cref{eq:Fdes} and the vertical integral state compensating for an incorrect hover-thrust assumption (low battery, payload).
+
+\subsection{Why the angle loop sits between velocity and rate}
+
+From \cref{eq:lin_trans}, $\ddot x=g\theta$: the velocity loop's output acceleration $a_{\mathrm{des}}$ becomes a pitch angle $\theta_{\mathrm{ref}}=a_{\mathrm{des},x}/g$, and the angle loop converts this into a rate, which the rate loop converts into torque. Reading the cascade right-to-left reproduces the chain of integrators $\tau\to\omega\to\theta\to v\to p$ one stage at a time, each with a gain consistent with \cref{eq:cascade_rule}.
+
+\begin{pocbox}{cascade structure and loop rates}
+Rate loop at \SI{1}{kHz}, attitude loop at \SI{500}{Hz}, velocity/position/altitude loops at \SI{100}{Hz}. Slower outer loops are valid because their bandwidth is far below the Nyquist limit; they also leave inner loops unaffected by outer-loop computation time. All loops read the same estimated state $\hat{\vect x}$ (\cref{ch:estimation}). The attitude and thrust-vector stages are implemented exactly as \cref{eq:attq,eq:Tzdes,eq:Rdes}.
+\end{pocbox}

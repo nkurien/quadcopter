@@ -1,0 +1,78 @@
+\chapter{Beyond PID}
+\label{ch:beyond}
+
+PID is the baseline, but it is not the only option, and understanding the alternatives clarifies what PID does and does not provide.
+This chapter derives the linear-quadratic regulator (LQR) in full, because it is the cleanest link between a cost function and the gains, and sketches model-predictive control (MPC) and geometric control, which are candidates for later extensions.
+
+\section{Linear-quadratic regulator}
+
+\subsection{Problem}
+
+For the linear system $\dot{\vect x}=\vect A\vect x+\vect B\vect u$, find the state feedback $\vect u=-\vect K\vect x$ that minimises
+\begin{equation}
+J=\int_0^\infty\bigl(\vect x^\top\vect Q\vect x+\vect u^\top\vect R\vect u\bigr)\dd t,\qquad \vect Q\succeq0,\ \vect R\succ0 .
+\end{equation}
+The matrices $\vect Q$ and $\vect R$ express how much state error and control effort cost; their ratio replaces the three PID gains with one interpretable trade-off.
+
+\subsection{Derivation}
+
+Let $V(\vect x)=\vect x^\top\vect P\vect x$ with $\vect P=\vect P^\top\succ0$ be the optimal cost-to-go. The Hamilton--Jacobi--Bellman equation requires
+\begin{equation}
+0=\min_{\vect u}\Bigl[\vect x^\top\vect Q\vect x+\vect u^\top\vect R\vect u+\tfrac{\dd V}{\dd t}\Bigr],\qquad
+\frac{\dd V}{\dd t}=2\vect x^\top\vect P(\vect A\vect x+\vect B\vect u).
+\end{equation}
+The bracket is quadratic and convex in $\vect u$. Setting its gradient to zero, $2\vect R\vect u+2\vect B^\top\vect P\vect x=\vect 0$, gives
+\begin{equation}
+\vect u^\star=-\vect R^{-1}\vect B^\top\vect P\,\vect x=-\vect K\vect x,\qquad\vect K=\vect R^{-1}\vect B^\top\vect P .
+\end{equation}
+Substituting $\vect u^\star$ back and requiring the result to vanish for every $\vect x$ yields the algebraic Riccati equation
+\begin{equation}
+\vect A^\top\vect P+\vect P\vect A-\vect P\vect B\vect R^{-1}\vect B^\top\vect P+\vect Q=\vect 0 .
+\label{eq:are}
+\end{equation}
+
+\subsection{LQR for the single-axis double integrator}
+
+Take $\vect A=\begin{bmatrix}0&1\\0&0\end{bmatrix}$, $\vect B=\begin{bmatrix}0\\1\end{bmatrix}$ (unit inertia), $\vect Q=\diag(q,0)$ (penalise angle error only) and $\vect R=r$. Write $\vect P=\begin{bmatrix}p_1&p_2\\p_2&p_3\end{bmatrix}$. Then
+\[
+\vect A^\top\vect P+\vect P\vect A=\begin{bmatrix}0&p_1\\p_1&2p_2\end{bmatrix},\qquad
+\vect P\vect B\vect R^{-1}\vect B^\top\vect P=\frac1r\begin{bmatrix}p_2^2&p_2p_3\\p_2p_3&p_3^2\end{bmatrix},
+\]
+and \cref{eq:are} gives three scalar equations:
+\[
+q-\frac{p_2^2}{r}=0,\qquad p_1-\frac{p_2p_3}{r}=0,\qquad 2p_2-\frac{p_3^2}{r}=0 .
+\]
+Hence $p_2=\sqrt{qr}$ and $p_3=\sqrt{2rp_2}$, and with $\rho=\sqrt{q/r}$,
+\begin{equation}
+\vect K=\frac1r\begin{bmatrix}p_2&p_3\end{bmatrix}=\begin{bmatrix}\rho&\sqrt{2\rho}\end{bmatrix}.
+\label{eq:lqr_pd}
+\end{equation}
+This is a \emph{PD controller} $u=-\rho\,\theta-\sqrt{2\rho}\,\dot\theta$ with $\omega_n=\sqrt\rho$ and $\zeta=\sqrt{2\rho}/(2\sqrt\rho)=1/\sqrt2\approx0.707$, independent of $q$ and $r$.
+The closed-form is confirmed numerically: for $q=4$, $r=1$ the solver returns $\vect K=[2,2]$, matching $[\rho,\sqrt{2\rho}]=[2,2]$.
+
+Two lessons follow. First, \emph{the optimal controller for a double integrator is the well-damped PD controller}, which is why the PD structure of \cref{sec:secondorder} is natural. Second, LQR yields good damping for free but \emph{does not remove steady-state offset}: integral action must be added by augmenting the state with $\int e$ and including it in $\vect Q$.
+
+\section{Model-predictive control}
+
+MPC solves, at every control step, a finite-horizon version of the problem above with explicit constraints:
+\begin{equation}
+\min_{\vect u_0,\ldots,\vect u_{N-1}}\ \sum_{k=0}^{N-1}\bigl(\lVert\vect x_k-\vect x_k^{\mathrm{ref}}\rVert_{\vect Q}^2+\lVert\vect u_k\rVert_{\vect R}^2\bigr)+\lVert\vect x_N\rVert_{\vect P}^2
+\quad\text{s.t.}\quad\vect x_{k+1}=f(\vect x_k,\vect u_k),\ \ \vect u_{\min}\le\vect u_k\le\vect u_{\max}.
+\end{equation}
+It applies only the first control $\vect u_0$ and repeats at the next step (``receding horizon''). Constraints are explicit, so motor saturation, tilt limits and obstacle margins are part of the problem rather than being patched on afterwards. The cost is computation: a quadratic or nonlinear programme must be solved at hundreds of hertz, which is feasible on companion computers but heavy for microcontrollers. MPC is a natural extension for trajectory tracking.
+
+\section{Geometric control on \texorpdfstring{$SE(3)$}{SE(3)}}
+
+The cascaded controller of \cref{ch:cascade} uses small-angle reasoning in places (the bandwidth separation) and can lose performance far from hover.
+Geometric controllers (Lee, Leok and McClamroch, 2010) design the control law directly on the manifold $SE(3)=\R^3\times SO(3)$. The attitude error is $\vect e_R=\tfrac12(\vect R_d^\top\vect R-\vect R^\top\vect R_d)^\vee$ (the vee map recovers the vector from a skew-symmetric matrix); a Lyapunov argument proves almost-global stability, with no Euler-angle singularity. The quaternion law \cref{eq:attq} is a close relative of this construction.
+
+\section{Other directions}
+
+\begin{itemize}
+  \item \textbf{Incremental nonlinear dynamic inversion (INDI).} Uses measured angular acceleration to cancel unmodelled dynamics; reduces sensitivity to model error and is used in some research and racing controllers.
+  \item \textbf{Adaptive control and learned policies.} Gains or the whole policy are adapted online or learned in simulation; they depend heavily on the simulator's fidelity, which is a reason to build the PoC simulator carefully.
+\end{itemize}
+
+\begin{pocbox}{scope}
+The PoC implements the cascaded PID controller. LQR is added as a comparison on the single-axis model (\cref{eq:lqr_pd}), where the PD gains it produces are checked against the PID design. MPC and geometric control are recorded as later extensions only.
+\end{pocbox}

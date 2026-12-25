@@ -1,0 +1,241 @@
+\chapter{Frames and attitude representation}
+\label{ch:frames}
+
+A quadcopter's state has two parts: where it is (position) and how it is oriented (attitude).
+Position is easy.
+Attitude is not: orientations form a curved space, three numbers cannot describe it without a singularity, and the choice of representation changes how pleasant the equations are.
+This chapter defines the representations the PoC uses and derives how to convert between them and how each evolves in time.
+
+\section{Rotation matrices}
+
+Let $\vect v_{\mathcal B}\in\R^3$ be the coordinates of a vector in the body frame and $\vect v_{\mathcal W}$ the coordinates of the same physical vector in the world frame.
+They are related by a rotation matrix $\vect R\in\R^{3\times3}$:
+\begin{equation}
+  \vect v_{\mathcal W} = \vect R\,\vect v_{\mathcal B}.
+  \label{eq:Rdef}
+\end{equation}
+The columns of $\vect R$ are the body axes $\vect x_B,\vect y_B,\vect z_B$ written in world coordinates.
+
+\begin{definition}[Special orthogonal group]
+The set of valid rotation matrices is
+$SO(3)=\{\vect R\in\R^{3\times3} : \vect R^\top\vect R=\vect I,\ \det\vect R=+1\}$.
+\end{definition}
+
+Orthogonality means lengths and angles are preserved; $\det\vect R=+1$ excludes reflections.
+Consequently $\vect R^{-1}=\vect R^\top$, so the world-to-body map is simply $\vect v_{\mathcal B}=\vect R^\top\vect v_{\mathcal W}$.
+
+\subsection{Elementary rotations}
+
+Rotations about the coordinate axes by angle $\alpha$ are
+\begin{equation}
+\begin{gathered}
+\vect R_x(\alpha)=\begin{bmatrix}1&0&0\\0&\cos\alpha&-\sin\alpha\\0&\sin\alpha&\cos\alpha\end{bmatrix},\qquad
+\vect R_y(\alpha)=\begin{bmatrix}\cos\alpha&0&\sin\alpha\\0&1&0\\-\sin\alpha&0&\cos\alpha\end{bmatrix},\\[4pt]
+\vect R_z(\alpha)=\begin{bmatrix}\cos\alpha&-\sin\alpha&0\\\sin\alpha&\cos\alpha&0\\0&0&1\end{bmatrix}.
+\end{gathered}
+\label{eq:elementary}
+\end{equation}
+Each is orthogonal with determinant one, as can be checked directly.
+
+\section{Euler angles}
+\label{sec:euler}
+
+\subsection{Definition}
+
+The $Z$-$Y$-$X$ (yaw--pitch--roll) convention builds the attitude from three elementary rotations. Reading the product below from right to left, a vector is first rotated by roll $\phi$ about the $x$ axis, then by pitch $\theta$ about the $y$ axis, then by yaw $\psi$ about the $z$ axis, each about the \emph{fixed} world axes. Equivalently, starting aligned with the world frame, yaw about $z$ first, then pitch about the new $y$ axis, then roll about the new $x$ axis:
+\begin{equation}
+\vect R(\phi,\theta,\psi)=\vect R_z(\psi)\,\vect R_y(\theta)\,\vect R_x(\phi).
+\label{eq:Reuler}
+\end{equation}
+Multiplying out, with $c_\ast=\cos\ast$ and $s_\ast=\sin\ast$,
+\begin{equation}
+\vect R=\begin{bmatrix}
+c_\psi c_\theta & c_\psi s_\theta s_\phi - s_\psi c_\phi & c_\psi s_\theta c_\phi + s_\psi s_\phi\\
+s_\psi c_\theta & s_\psi s_\theta s_\phi + c_\psi c_\phi & s_\psi s_\theta c_\phi - c_\psi s_\phi\\
+-s_\theta & c_\theta s_\phi & c_\theta c_\phi
+\end{bmatrix}.
+\label{eq:Rfull}
+\end{equation}
+The bottom row is useful: it gives the angles directly,
+\begin{equation}
+\theta=-\arcsin R_{31},\qquad \phi=\atantwo(R_{32},R_{33}),\qquad \psi=\atantwo(R_{21},R_{11}).
+\label{eq:Rtoeuler}
+\end{equation}
+
+\subsection{Euler-angle rates versus body rates}
+
+A gyroscope measures the body-frame angular velocity $\vect\omega=(p,q,r)$, not the Euler-angle rates $(\dot\phi,\dot\theta,\dot\psi)$.
+They differ because the three Euler rotations are about axes that are not mutually perpendicular once the vehicle is tilted.
+
+\begin{derivation}
+The angular velocity in world coordinates is the sum of three contributions: yaw rate about the world $z$ axis, pitch rate about the once-rotated $y$ axis $\vect R_z\ey$, and roll rate about the twice-rotated $x$ axis $\vect R_z\vect R_y\ex$:
+\[
+\vect\omega_{\mathcal W}=\dot\psi\,\ez+\dot\theta\,\vect R_z\ey+\dot\phi\,\vect R_z\vect R_y\ex .
+\]
+Express this in the body frame by multiplying by $\vect R^\top=\vect R_x^\top\vect R_y^\top\vect R_z^\top$. Since $\vect R_z^\top\ez=\ez$, $\vect R_z^\top\vect R_z=\vect I$ and $\vect R_y^\top\ey=\ey$,
+\[
+\vect\omega=\dot\phi\,\ex+\dot\theta\,\vect R_x^\top\ey+\dot\psi\,\vect R_x^\top\vect R_y^\top\ez .
+\]
+Evaluating, $\vect R_x^\top\ey=(0,\cph,-\sph)$ and $\vect R_y^\top\ez=(-\sth,0,\cth)$, so
+\[
+\vect R_x^\top\vect R_y^\top\ez=(-\sth,\ \sph\cth,\ \cph\cth).
+\]
+Hence
+\begin{equation}
+\begin{aligned}
+p&=\dot\phi-\sin\theta\,\dot\psi,\\
+q&=\cos\phi\,\dot\theta+\sin\phi\cos\theta\,\dot\psi,\\
+r&=-\sin\phi\,\dot\theta+\cos\phi\cos\theta\,\dot\psi.
+\end{aligned}
+\label{eq:omega_from_euler}
+\end{equation}
+To invert, note $\sph\,q+\cph\,r=\cth\,\dot\psi$ and $\cph\,q-\sph\,r=\dot\theta$. Then $\dot\phi=p+\sth\dot\psi$ gives
+\begin{equation}
+\dot\phi=p+\sin\phi\tan\theta\,q+\cos\phi\tan\theta\,r,\qquad
+\dot\theta=\cos\phi\,q-\sin\phi\,r,\qquad
+\dot\psi=\frac{\sin\phi\,q+\cos\phi\,r}{\cos\theta}.
+\label{eq:euler_rates}
+\end{equation}
+\end{derivation}
+
+Near hover ($\phi,\theta\approx0$) \cref{eq:euler_rates} reduces to $\dot\phi\approx p$, $\dot\theta\approx q$, $\dot\psi\approx r$, which is why single-axis analysis (as in the interactive simulation earlier) is valid for small angles.
+
+\subsection{Gimbal lock}
+
+Equations~\eqref{eq:euler_rates} contain $\tan\theta$ and $1/\cos\theta$, which diverge as $\theta\to\pm\SI{90}{\degree}$.
+At that pitch the roll and yaw axes align, one degree of freedom is lost, and the map from $\vect\omega$ to Euler rates has no finite inverse.
+This is a property of the representation, not of the vehicle.
+A quadcopter that flips or flies aggressively can pass through that attitude, so the PoC does \emph{not} integrate Euler angles.
+It uses them only for human-readable output and for commands near hover, where the singularity is far away.
+
+\section{Rotation matrix kinematics}
+
+\begin{keybox}{Result: rotation matrix kinematics}
+For a body rotating with body-frame angular velocity $\vect\omega=(p,q,r)$,
+\begin{equation}
+\dot{\vect R}=\vect R\,\skewm{\vect\omega},\qquad
+\skewm{\vect\omega}=\begin{bmatrix}0&-r&q\\ r&0&-p\\ -q&p&0\end{bmatrix},
+\label{eq:Rdot}
+\end{equation}
+where $\skewm{\vect\omega}\vect u=\vect\omega\times\vect u$ for any $\vect u$.
+\end{keybox}
+
+\begin{derivation}
+Differentiate $\vect R^\top\vect R=\vect I$: $\dot{\vect R}^\top\vect R+\vect R^\top\dot{\vect R}=\vect 0$. Define $\vect S=\vect R^\top\dot{\vect R}$; then $\vect S^\top=-\vect S$, so $\vect S$ is skew-symmetric and can be written $\vect S=\skewm{\vect\omega}$ for a unique vector $\vect\omega$.
+To see what $\vect\omega$ means, take a point fixed in the body with body coordinates $\vect r_{\mathcal B}$ (constant). Its world position is $\vect R\vect r_{\mathcal B}$ and its world velocity is $\dot{\vect R}\vect r_{\mathcal B}=\vect R\skewm{\vect\omega}\vect r_{\mathcal B}=\vect R(\vect\omega\times\vect r_{\mathcal B})$. This is the rigid-body velocity law $\vect v=\vect\omega\times\vect r$ with $\vect\omega$ expressed in body coordinates, so $\vect\omega$ is the body-frame angular velocity.
+\end{derivation}
+
+\section{Quaternions}
+
+A rotation matrix has nine entries constrained by six equations; Euler angles have three entries and a singularity.
+A \emph{unit quaternion} has four entries and one constraint (unit norm), and has no singularity, which is why most flight controllers store attitude this way.
+
+\subsection{Definition and algebra}
+
+A quaternion is $\vect q=(w,\vect u)$ with scalar part $w\in\R$ and vector part $\vect u=(x,y,z)\in\R^3$.
+The Hamilton product is
+\begin{equation}
+\vect q_1\qmul\vect q_2=\bigl(w_1w_2-\vect u_1\!\cdot\!\vect u_2,\ \ w_1\vect u_2+w_2\vect u_1+\vect u_1\times\vect u_2\bigr).
+\label{eq:qmul}
+\end{equation}
+The conjugate is $\vect q\qc=(w,-\vect u)$, the norm is $\lVert\vect q\rVert^2=w^2+\vect u\!\cdot\!\vect u$, and for a unit quaternion $\vect q^{-1}=\vect q\qc$.
+The product is associative but not commutative.
+
+\subsection{Quaternion from axis and angle}
+
+A rotation by angle $\alpha$ about the unit axis $\vect n$ corresponds to
+\begin{equation}
+\vect q=\bigl(\cos\tfrac{\alpha}{2},\ \sin\tfrac{\alpha}{2}\,\vect n\bigr).
+\label{eq:q_axisangle}
+\end{equation}
+Note $\vect q$ and $-\vect q$ describe the same rotation (a ``double cover'' of $SO(3)$); controllers must handle this sign ambiguity (\cref{sec:attq}).
+
+\subsection{Rotating a vector}
+
+To rotate a vector $\vect v$, embed it as a pure quaternion $(0,\vect v)$ and compute $\vect q\qmul(0,\vect v)\qmul\vect q\qc$.
+
+\begin{derivation}
+Write $\vect q=(w,\vect u)$. First, $\vect q\qmul(0,\vect v)=(-\vect u\!\cdot\!\vect v,\ w\vect v+\vect u\times\vect v)$.
+Multiplying on the right by $\vect q\qc=(w,-\vect u)$, the scalar part is
+$-w\,\vect u\!\cdot\!\vect v+(w\vect v+\vect u\times\vect v)\!\cdot\!\vect u=0$, confirming the result is a pure quaternion. The vector part is
+\[
+(\vect u\!\cdot\!\vect v)\vect u+w^2\vect v+w\,\vect u\times\vect v-w\,\vect v\times\vect u-(\vect u\times\vect v)\times\vect u.
+\]
+Using $\vect v\times\vect u=-\vect u\times\vect v$ and the triple-product identity $(\vect u\times\vect v)\times\vect u=\vect v(\vect u\!\cdot\!\vect u)-\vect u(\vect u\!\cdot\!\vect v)$, this becomes
+\begin{equation}
+\vect v'=(w^2-\vect u\!\cdot\!\vect u)\,\vect v+2(\vect u\!\cdot\!\vect v)\,\vect u+2w\,\vect u\times\vect v.
+\label{eq:qrot}
+\end{equation}
+Now substitute $w=\cos\frac\alpha2$, $\vect u=\sin\frac\alpha2\,\vect n$. Using $\cos^2\frac\alpha2-\sin^2\frac\alpha2=\cos\alpha$, $2\sin^2\frac\alpha2=1-\cos\alpha$ and $2\sin\frac\alpha2\cos\frac\alpha2=\sin\alpha$,
+\[
+\vect v'=\cos\alpha\,\vect v+(1-\cos\alpha)(\vect n\!\cdot\!\vect v)\vect n+\sin\alpha\,\vect n\times\vect v,
+\]
+which is Rodrigues' rotation formula for a rotation of $\vect v$ by $\alpha$ about $\vect n$.
+\end{derivation}
+
+\subsection{Quaternion to rotation matrix}
+
+Reading the matrix off \cref{eq:qrot} (the coefficient of each component of $\vect v$) gives, for $\vect q=(w,x,y,z)$,
+\begin{equation}
+\vect R(\vect q)=\begin{bmatrix}
+1-2(y^2+z^2) & 2(xy-wz) & 2(xz+wy)\\
+2(xy+wz) & 1-2(x^2+z^2) & 2(yz-wx)\\
+2(xz-wy) & 2(yz+wx) & 1-2(x^2+y^2)
+\end{bmatrix}.
+\label{eq:Rq}
+\end{equation}
+Combining with \cref{eq:Rtoeuler} gives the conversion to Euler angles:
+\begin{equation}
+\begin{gathered}
+\phi=\atantwo\!\bigl(2(wx+yz),\,1-2(x^2+y^2)\bigr),\qquad
+\theta=\arcsin\!\bigl(2(wy-xz)\bigr),\\
+\psi=\atantwo\!\bigl(2(wz+xy),\,1-2(y^2+z^2)\bigr).
+\end{gathered}
+\label{eq:q2euler}
+\end{equation}
+
+\subsection{Quaternion kinematics}
+
+\begin{keybox}{Result: quaternion kinematics}
+\begin{equation}
+\dot{\vect q}=\tfrac12\,\vect q\qmul(0,\vect\omega),
+\label{eq:qdot}
+\end{equation}
+with $\vect\omega$ the body-frame angular velocity.
+\end{keybox}
+
+\begin{derivation}
+Over a short interval $\dd t$ the body rotates by the small angle $\lVert\vect\omega\rVert\dd t$ about the body axis $\vect\omega/\lVert\vect\omega\rVert$. By \cref{eq:q_axisangle} this increment is $\delta\vect q=(\cos\frac{\lVert\vect\omega\rVert\dd t}{2},\ \sin\frac{\lVert\vect\omega\rVert\dd t}{2}\,\frac{\vect\omega}{\lVert\vect\omega\rVert})\approx(1,\tfrac12\vect\omega\,\dd t)$.
+A rotation about a body-fixed axis is composed on the right: $\vect q(t+\dd t)=\vect q(t)\qmul\delta\vect q$. Therefore
+$\vect q(t+\dd t)-\vect q(t)=\vect q\qmul(0,\tfrac12\vect\omega\,\dd t)$, and dividing by $\dd t$ gives \cref{eq:qdot}.
+\end{derivation}
+
+Because $\vect\omega$ is held constant over one simulation step, the increment can be applied \emph{exactly}:
+\begin{equation}
+\vect q_{k+1}=\vect q_k\qmul\exp\!\bigl(\tfrac12\vect\omega\,\Delta t\bigr),\qquad
+\exp(\tfrac12\vect\omega\Delta t)=\Bigl(\cos\tfrac{\lVert\vect\omega\rVert\Delta t}{2},\ \sin\tfrac{\lVert\vect\omega\rVert\Delta t}{2}\tfrac{\vect\omega}{\lVert\vect\omega\rVert}\Bigr),
+\label{eq:qexp}
+\end{equation}
+which keeps $\lVert\vect q\rVert=1$ up to rounding.
+If a general-purpose integrator is used instead, $\vect q$ must be renormalised after every step (\cref{ch:sim}).
+
+\section{Which representation, where}
+
+\begin{table}[ht]
+\centering
+\caption{Attitude representation by task.}
+\begin{tabular}{@{}p{0.34\textwidth}p{0.26\textwidth}p{0.32\textwidth}@{}}
+\toprule
+\textbf{Task} & \textbf{Representation} & \textbf{Reason} \\
+\midrule
+Integrating attitude in the simulator & Unit quaternion & Singularity-free, cheap, one constraint \\
+Rotating thrust and drag into the world frame & $\vect R(\vect q)$ & Direct matrix--vector product \\
+Attitude error in the controller & Quaternion error (\cref{sec:attq}) & Singularity-free, shortest-path \\
+Plots, commands near hover, human interface & Euler angles & Intuitive; safe away from $\theta=\pm\SI{90}{\degree}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{pocbox}{attitude representation}
+The simulator state holds $\vect q$ (Hamilton convention, scalar first, body-to-world). \texttt{attitude.py} provides \texttt{quat\_mul}, \texttt{quat\_exp}, \texttt{quat\_to\_R}, \texttt{R\_to\_quat}, \texttt{quat\_to\_euler} and \texttt{euler\_to\_quat}, each unit-tested against \cref{eq:Rfull,eq:Rq,eq:q2euler} on random attitudes.
+\end{pocbox}

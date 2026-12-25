@@ -1,0 +1,201 @@
+\chapter{Sensing and state estimation}
+\label{ch:estimation}
+
+Controllers need the vehicle's attitude, rates, velocity and position. No sensor measures these directly.
+A gyroscope measures angular rate (with bias and noise), an accelerometer measures \emph{specific force} (acceleration minus gravity, with noise), and every integration of a noisy signal drifts.
+Estimation is the art of combining sensors whose errors have complementary frequency content.
+This chapter derives the IMU model, shows why neither sensor alone suffices, and derives three estimators of increasing sophistication: the complementary filter, the Mahony filter on $SO(3)$, and the Kalman filter.
+
+\section{IMU measurement model}
+
+\subsection{Gyroscope}
+
+\begin{equation}
+\vect\omega_m=\vect\omega+\vect b_g+\vect n_g,\qquad \dot{\vect b}_g=\vect n_{bg},
+\label{eq:gyro}
+\end{equation}
+where $\vect b_g$ is a slowly varying bias (a random walk driven by white noise $\vect n_{bg}$) and $\vect n_g$ is white noise.
+
+\subsection{Accelerometer}
+
+An accelerometer is a proof mass on a spring: it senses the non-gravitational force per unit mass, the \emph{specific force}. In body coordinates,
+\begin{equation}
+\vect f_m=\vect R^\top\bigl(\dot{\vect v}+g\,\ez\bigr)+\vect b_a+\vect n_a .
+\label{eq:accel}
+\end{equation}
+At hover $\dot{\vect v}=\vect 0$ and $\vect R=\vect I$, so $\vect f_m=(0,0,g)$: the sensor reads $+g$ upwards even though nothing accelerates, because the airframe is held up against gravity.
+In free fall $\dot{\vect v}=-g\ez$ and the reading is zero.
+For a quadcopter, \cref{eq:trans} shows $\dot{\vect v}+g\ez=\tfrac{T}{m}\vect R\ez$ (ignoring drag), so
+\begin{equation}
+\vect f_m\approx\bigl(0,\ 0,\ T/m\bigr)+\vect b_a+\vect n_a.
+\end{equation}
+A drag-free quadcopter's accelerometer therefore always reads $(0,0,T/m)$: it senses the \emph{thrust axis}, not the vertical, whenever the vehicle accelerates.
+
+\begin{notebox}{When is the accelerometer a tilt sensor?}
+The gravity-direction assumption $\vect f_m\approx g\,\vect R^\top\ez$ requires $\dot{\vect v}\approx\vect 0$. A tilted quadcopter without drag \emph{always} accelerates sideways, so at any instant the assumption is wrong by the manoeuvre acceleration. However, for a vehicle that stays in a bounded region the \emph{average} of $\dot{\vect v}$ over a window of length $\Delta T$ is only $\Delta\vect v/\Delta T$, which becomes small for windows of a few seconds. The accelerometer is therefore trustworthy only as a \emph{slow, low-gain} correction, with the gyro trusted in the short term. This is why quadcopter filters use a long time constant and reduce the correction gain when $\bigl|\lVert\vect f_m\rVert-g\bigr|$ is large. Aerodynamic drag helps: it is part of the measured specific force, so in steady forward flight at constant speed $\vect f_m$ again points along the vertical.
+\end{notebox}
+
+\subsection{Noise discretisation}
+
+A sensor specified with a continuous-time noise density $\sigma_c$ (units per $\sqrt{\mathrm{Hz}}$) and sampled at interval $\Delta t$ has discrete white-noise standard deviation
+\begin{equation}
+\sigma_d=\frac{\sigma_c}{\sqrt{\Delta t}},
+\label{eq:noisedisc}
+\end{equation}
+and a bias random walk with density $\sigma_b$ evolves as $b_{k+1}=b_k+\sigma_b\sqrt{\Delta t}\,w_k$, $w_k\sim\mathcal N(0,1)$. (This is the convention used in Allan-variance analysis. The factor $\sqrt{\Delta t}$ is the reason noise looks larger at higher sample rates.)
+
+\section{Why neither sensor suffices}
+
+\paragraph{Gyro integration.} Suppose the true rate is $\omega$ and the gyro reads $\omega+b+n$. Integrating,
+\begin{equation}
+\hat\theta(t)-\theta(t)=b\,t+\sigma_c\,W(t),
+\end{equation}
+where $W(t)$ is a Wiener process with variance $t$. The bias error grows \emph{linearly} and the noise error as $\sqrt t$: a bias of only $\SI{2}{\degree/s}$ produces $\SI{60}{\degree}$ of error in half a minute (\cref{fig:estimators}, orange).
+
+\paragraph{Accelerometer angle.} If the specific force is assumed to be gravity alone, static balance gives $\vect f=g\,\vect R^\top\ez=g(-\sth,\ \cth\sph,\ \cth\cph)$, hence
+\begin{equation}
+\phi_{\mathrm{acc}}=\atantwo(f_y,f_z),\qquad \theta_{\mathrm{acc}}=\atantwo\bigl(-f_x,\ \sqrt{f_y^2+f_z^2}\bigr).
+\label{eq:accangle}
+\end{equation}
+This estimate has no drift, but it is noisy (vibration) and wrong whenever the vehicle accelerates. Yaw is unobservable from gravity alone.
+
+The two errors live in different frequency bands: gyro error is dominated by \emph{low} frequencies (drift), accelerometer error by \emph{high} frequencies (noise). Fusing them is a matter of choosing the crossover.
+
+\section{Complementary filter}
+
+\subsection{Continuous-time derivation}
+
+Consider the estimator
+\begin{equation}
+\dot{\hat\theta}=\omega_m+k\,(\theta_{\mathrm{acc}}-\hat\theta),\qquad k>0 .
+\label{eq:cf}
+\end{equation}
+Taking Laplace transforms (\cref{sec:laplace}), $(s+k)\hat\Theta=\Omega_m+k\Theta_{\mathrm{acc}}$, so
+\begin{equation}
+\hat\Theta(s)=\underbrace{\frac{k}{s+k}}_{\text{low-pass}}\Theta_{\mathrm{acc}}(s)+\underbrace{\frac{1}{s+k}}_{\Omega_m/s\text{ times high-pass }\frac{s}{s+k}}\Omega_m(s).
+\end{equation}
+With a perfect gyro, $\Omega_m=s\Theta$, and a perfect accelerometer $\Theta_{\mathrm{acc}}=\Theta$, giving $\hat\Theta=\frac{k+s}{s+k}\Theta=\Theta$: the two filters sum to unity, hence \emph{complementary}.
+With a gyro bias $b$ (a constant, $b/s$ in the Laplace domain) and no other error, the estimation error is $-b/(s+k)$ whose steady-state value is
+\begin{equation}
+\hat\theta-\theta\ \xrightarrow[t\to\infty]{}\ -\frac{b}{k}.
+\label{eq:cfbias}
+\end{equation}
+The unbounded drift of pure integration has become a \emph{bounded} offset $b\tau$ with $\tau=1/k$.
+The filter time constant $\tau$ sets the crossover: below $1/\tau$ rad/s the accelerometer dominates, above it the gyro does.
+
+\subsection{Discrete form}
+
+Discretising \cref{eq:cf} with $\hat\theta_{k}=\hat\theta_{k-1}+\omega_m\Delta t+k\Delta t(\theta_{\mathrm{acc}}-\hat\theta_{k-1}-\omega_m\Delta t)$ and defining $\alpha=\tau/(\tau+\Delta t)$ (so $1-\alpha\approx k\Delta t$) gives the familiar form
+\begin{equation}
+\hat\theta_k=\alpha\bigl(\hat\theta_{k-1}+\omega_{m,k}\Delta t\bigr)+(1-\alpha)\,\theta_{\mathrm{acc},k}.
+\label{eq:cfdiscrete}
+\end{equation}
+For $\tau=\SI{1.5}{s}$ and $\Delta t=\SI{2}{ms}$, $\alpha=0.9987$. \Cref{fig:estimators} shows this filter on simulated data: the \SI{2}{\degree/s} gyro bias that makes pure integration diverge produces the predicted constant offset $b\tau=\SI{3}{\degree}$ (blue). A larger $\tau$ reduces noise but increases the bias offset; there is a trade-off, which the Kalman filter resolves by also \emph{estimating} the bias.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.95\textwidth]{figs/fig_estimators.pdf}
+\caption{One-axis attitude estimation on simulated data (gyro bias \SI{2}{\degree/s}, accelerometer-angle noise \SI{4}{\degree}). Top: estimates. Bottom: error. Gyro integration drifts linearly; the complementary filter settles at the offset $b\tau=\SI{3}{\degree}$ predicted by \cref{eq:cfbias}; the two-state Kalman filter estimates the bias and removes it.}
+\label{fig:estimators}
+\end{figure}
+
+\section{The Mahony filter on \texorpdfstring{$SO(3)$}{SO(3)}}
+
+The complementary filter extends to full 3-D attitude as a nonlinear observer on the rotation group (Mahony et al.\ 2008).
+Let $\hat{\vect R}$ be the estimate, $\vect v=\vect R^\top\ez$ the true gravity direction in the body frame and $\hat{\vect v}=\hat{\vect R}^\top\ez$ its estimate. The accelerometer provides the measurement $\vect v_m=\vect f_m/\lVert\vect f_m\rVert$. The filter is
+\begin{equation}
+\dot{\hat{\vect R}}=\hat{\vect R}\,\skewm{\vect\omega_m-\hat{\vect b}+k_P\,\vect e},\qquad
+\dot{\hat{\vect b}}=-k_I\,\vect e,\qquad
+\vect e=\vect v_m\times\hat{\vect v}.
+\label{eq:mahony}
+\end{equation}
+
+\begin{derivation}
+Write the estimate as the true attitude rotated by a small error,
+\[
+\hat{\vect R}=\vect R\,\exp(\skewm{\vect\delta})\approx\vect R(\vect I+\skewm{\vect\delta}).
+\]
+Then
+\[
+\hat{\vect v}=\hat{\vect R}^\top\ez\approx(\vect I-\skewm{\vect\delta})\vect v=\vect v+\vect v\times\vect\delta .
+\]
+With a noise-free accelerometer, $\vect v_m=\vect v$, so
+\[
+\vect e=\vect v\times(\vect v+\vect v\times\vect\delta)=\vect v\times(\vect v\times\vect\delta)=\vect v(\vect v\!\cdot\!\vect\delta)-\vect\delta=-\vect\delta_\perp,
+\]
+where $\vect\delta_\perp$ is the part of the attitude error perpendicular to gravity. So the cross product extracts exactly the roll/pitch error (the yaw component, parallel to $\vect v$ when the vehicle is level, is invisible to gravity).
+Now compare the true kinematics $\dot{\vect R}=\vect R\skewm{\vect\omega}$ with \cref{eq:mahony}. To first order, $\dot{\vect\delta}=(\vect\omega_m-\hat{\vect b}+k_P\vect e)-\vect\omega=\tilde{\vect b}+\vect n_g-k_P\vect\delta_\perp$ with $\tilde{\vect b}=\vect b-\hat{\vect b}$, and $\dot{\tilde{\vect b}}=-\dot{\hat{\vect b}}=k_I\vect e=-k_I\vect\delta_\perp$.
+For each observable component,
+\begin{equation}
+\begin{bmatrix}\dot\delta\\\dot{\tilde b}\end{bmatrix}
+=\begin{bmatrix}-k_P&1\\-k_I&0\end{bmatrix}
+\begin{bmatrix}\delta\\\tilde b\end{bmatrix}+\begin{bmatrix}n_g\\0\end{bmatrix},
+\qquad s^2+k_Ps+k_I=0 .
+\end{equation}
+Both roots lie in the left half-plane for $k_P,k_I>0$ (\cref{sec:stability}). At steady state $\delta=0$ and $\tilde b=0$: the filter converges to the \emph{true attitude} and the \emph{true bias}. The structure is precisely a PI controller driving the attitude error to zero, with $k_P$ the proportional (convergence speed) and $k_I$ the integral (bias-removal) gain.
+\end{derivation}
+
+Choosing $k_P=2\zeta\omega_n$ and $k_I=\omega_n^2$ with $\zeta\approx1$ and $\omega_n$ around $0.5$--\SI{2}{rad/s} gives critical damping at a bandwidth of a few tenths of a hertz, well below the control-loop bandwidth. In practice the gain $k_P$ is also scaled down when $\bigl|\lVert\vect f_m\rVert-g\bigr|$ is large, because the accelerometer is not measuring gravity alone (\cref{eq:accel}).
+
+\section{Kalman filter}
+
+\subsection{The linear Kalman filter}
+
+For the discrete linear system
+\begin{equation}
+\vect x_k=\vect F\vect x_{k-1}+\vect B\vect u_k+\vect w_k,\quad \vect w_k\sim\mathcal N(\vect 0,\vect Q),\qquad
+\vect z_k=\vect H\vect x_k+\vect \nu_k,\quad\vect\nu_k\sim\mathcal N(\vect 0,\vect R_m),
+\end{equation}
+the Kalman filter alternates \emph{prediction},
+\begin{equation}
+\hatx^-_k=\vect F\hatx_{k-1}+\vect B\vect u_k,\qquad \vect P^-_k=\vect F\vect P_{k-1}\vect F^\top+\vect Q,
+\label{eq:kfpred}
+\end{equation}
+and \emph{update},
+\begin{equation}
+\begin{gathered}
+\vect S_k=\vect H\vect P^-_k\vect H^\top+\vect R_m,\qquad
+\vect K_k=\vect P^-_k\vect H^\top\vect S_k^{-1},\\[3pt]
+\hatx_k=\hatx^-_k+\vect K_k(\vect z_k-\vect H\hatx^-_k),\qquad
+\vect P_k=(\vect I-\vect K_k\vect H)\vect P^-_k .
+\end{gathered}
+\label{eq:kfupd}
+\end{equation}
+
+\begin{derivation}
+Let the posterior estimate be $\hatx=\hatx^-+\vect K(\vect z-\vect H\hatx^-)$, which is unbiased for any $\vect K$. The posterior error is $\vect e=\vect x-\hatx=(\vect I-\vect K\vect H)\vect e^--\vect K\vect\nu$, so its covariance is
+\[
+\vect P(\vect K)=(\vect I-\vect K\vect H)\vect P^-(\vect I-\vect K\vect H)^\top+\vect K\vect R_m\vect K^\top .
+\]
+Minimise the total error variance $\tr\vect P(\vect K)$. Using $\partial\tr(\vect A\vect X\vect B\vect X^\top)/\partial\vect X$ identities and the symmetry of $\vect P^-$,
+\[
+\frac{\partial\tr\vect P}{\partial\vect K}=-2\vect P^-\vect H^\top+2\vect K\bigl(\vect H\vect P^-\vect H^\top+\vect R_m\bigr)=\vect 0
+\ \Longrightarrow\ \vect K=\vect P^-\vect H^\top\vect S^{-1}.
+\]
+Substituting back, $\vect P=(\vect I-\vect K\vect H)\vect P^-$. In words: the gain weights the measurement by the ratio of the prior uncertainty to the total innovation uncertainty, so a very noisy sensor (large $\vect R_m$) gets a small gain.
+\end{derivation}
+
+\subsection{Two-state attitude-and-bias filter}
+
+For a single axis take the state $\vect x=(\theta,b)^\top$ and treat the gyro as the control input: $\theta_k=\theta_{k-1}+(\omega_{m,k}-b_{k-1})\Delta t+\text{noise}$, $b_k=b_{k-1}+\text{noise}$. Then
+\begin{equation}
+\vect F=\begin{bmatrix}1&-\Delta t\\0&1\end{bmatrix},\quad
+\vect B=\begin{bmatrix}\Delta t\\0\end{bmatrix},\quad
+\vect H=\begin{bmatrix}1&0\end{bmatrix},\quad
+\vect Q=\begin{bmatrix}\sigma_g^2\Delta t&0\\0&\sigma_b^2\Delta t\end{bmatrix},\quad
+\vect R_m=\sigma_{\mathrm{acc}}^2,
+\end{equation}
+with the accelerometer angle \cref{eq:accangle} as the measurement.
+This filter is the optimal version of the complementary filter: the Kalman gain automatically picks the crossover that minimises variance, and the second state removes the bias offset of \cref{eq:cfbias}. In \cref{fig:estimators} it reduces the RMS error from \SI{3.0}{\degree} (complementary) to \SI{0.25}{\degree}.
+
+\subsection{Full 3-D attitude: the error-state filter}
+
+For 3-D attitude one cannot add quaternions linearly. The standard approach is the \emph{error-state} (multiplicative) EKF: keep the nominal attitude $\hat{\vect q}$ propagated by \cref{eq:qexp} and filter a \emph{small three-parameter error} $\vect\delta$ defined by $\vect q=\hat{\vect q}\qmul\bigl(1,\tfrac12\vect\delta\bigr)$, with covariance $3\times3$ rather than $4\times4$. After each update, $\vect\delta$ is folded back into $\hat{\vect q}$ and reset to zero. The error dynamics are exactly the linear structure derived for the Mahony filter, with gains from the Kalman equations. The PoC implements the complementary and Mahony filters first (\cref{ch:validation}, milestone M3) and leaves the error-state EKF as an extension. See Sol\`a (2017) for the full derivation.
+
+\section{Position and velocity}
+
+Position and velocity estimation requires an external reference (GPS, optical flow, barometer, motion-capture), since integrating the accelerometer twice drifts quadratically. For the PoC the translational states are provided by a simulated position sensor with white noise and fixed latency; the estimator is a Kalman filter on $\vect x=(\vect p,\vect v)$ with the accelerometer rotated into the world frame as the control input, which is a direct application of \cref{eq:kfpred,eq:kfupd}.
+
+\begin{pocbox}{sensors and estimators}
+\texttt{sensors.py} generates $\vect\omega_m$ and $\vect f_m$ from the true state using \cref{eq:gyro,eq:accel} with configurable density $\sigma_c$, bias walk $\sigma_b$ and a fixed latency (a delay buffer). \texttt{estimator.py} offers three interchangeable attitude estimators behind one interface: \texttt{Perfect} (truth, for isolating controller behaviour), \texttt{Mahony} (\cref{eq:mahony}) and \texttt{ComplementaryKF}. The same test (\cref{fig:estimators}) runs on each, so the theoretical bias offset $b/k$ and the RMS error ordering are verified.
+\end{pocbox}
