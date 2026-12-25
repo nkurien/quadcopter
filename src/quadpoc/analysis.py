@@ -22,8 +22,12 @@ from scipy.optimize import brentq
 
 from quadpoc.attitude import quat_to_euler, quat_to_R
 from quadpoc.controllers import PID, PIDConfig
+from quadpoc.dynamics import RigidBodyState, step_rigid_body
+from quadpoc.mixer import mix
+from quadpoc.motor import MotorBank
 from quadpoc.params import Params, load_params
 from quadpoc.sim import (
+    DelayBuffer,
     RunArchive,
     get_git_revision,
     load_archive,
@@ -248,6 +252,133 @@ def design_rate_gain(
     wc = float(brentq(residual, 1e-6, hi))
     kw = inertia * wc * math.sqrt(1.0 + (wc * tau_m) ** 2)
     return wc, kw
+
+
+def critical_rate_gain(inertia: float, tau_m: float, td: float) -> tuple[float, float]:
+    """Return phase crossover w_pc and ultimate gain K_u where PM = 0 (sec:margins, S7)."""
+    if tau_m <= 0.0 and td <= 0.0:
+        raise ValueError("At least one of tau_m or td must be positive for finite gain margin")
+    if td <= 0.0:
+        raise ValueError("Pure first-order lag with td=0 has infinite gain margin")
+
+    def phase_residual(w: float) -> float:
+        return math.atan(w * tau_m) + w * td - 0.5 * math.pi
+
+    hi = 1.0
+    while phase_residual(hi) < 0.0:
+        hi *= 2.0
+    wpc = float(brentq(phase_residual, 1e-6, hi))
+    ku = inertia * wpc * math.sqrt(1.0 + (wpc * tau_m) ** 2)
+    return wpc, ku
+
+
+@dataclass(frozen=True)
+class LatencySweepPoint:
+    """One delay point in the Scenario S7 latency sweep."""
+
+    latency_s: float
+    effective_delay_s: float
+    wc: float
+    analytic_pm_deg: float
+    measured_pm_deg: float
+    gm_db: float
+    ku: float
+
+
+def measure_open_loop_rate_pm_sim(
+    params: Params,
+    *,
+    latency_s: float,
+    amp_nm: float = 0.02,
+    cycles: int = 8,
+) -> tuple[float, float, float]:
+    """Measure discrete 6-DOF open-loop rate phase margin by sinusoidal excitation (S7).
+
+    Drives ``DelayBuffer -> MotorBank -> step_rigid_body`` at the gain crossover ``wc``
+    using the 1 kHz zero-order-held command cadence, extracts steady-state phase lag via
+    Fourier correlation, and compares against ``eq:pmdelay`` with ZOH delay ``dt_imu / 2``.
+
+    Returns:
+        (wc, measured_pm_deg, analytic_pm_deg).
+    """
+    veh = params.vehicle
+    rates = params.rates
+    kw = params.gains.rate.kp[0]
+    dt = rates.dt
+
+    # Solve |K_w / (J * w * sqrt(1 + (w * tau_m)^2))| == 1 for exact gain crossover wc
+    def mag_residual(w: float) -> float:
+        return kw / (veh.j_xx * w * math.sqrt(1.0 + (w * veh.tau_m) ** 2)) - 1.0
+
+    wc = float(brentq(mag_residual, 1e-3, 1e4))
+    t_end = cycles * (2.0 * math.pi / wc)
+    n_steps = round(t_end / dt)
+
+    delay_ticks = math.ceil(latency_s / dt) if latency_s > 0.0 else 0
+    hover_omega = np.full(4, veh.omega_hover, dtype=np.float64)
+    cmd_delay = DelayBuffer(delay_ticks, hover_omega)
+    motors = MotorBank(params)
+    state = RigidBodyState.hover()
+
+    t_arr = np.arange(n_steps + 1, dtype=np.float64) * dt
+    p_arr = np.zeros(n_steps + 1, dtype=np.float64)
+    omega_cmd = hover_omega.copy()
+
+    for k in range(n_steps + 1):
+        t = float(t_arr[k])
+        if k % rates.imu_ticks == 0:
+            tau_x = amp_nm * math.sin(wc * t)
+            omega_cmd = mix(veh.hover_thrust, np.array([tau_x, 0.0, 0.0]), params).omega_cmd
+        p_arr[k] = state.omega[0]
+        if k < n_steps:
+            omega_delayed = cmd_delay.push_pop(omega_cmd)
+            T_actual, tau_actual = motors.step(omega_delayed, dt)
+            state = step_rigid_body(state, T_actual, tau_actual, dt, params)
+
+    # Correlate over the last half (integer number of full cycles after transient decays)
+    steady_start = (cycles // 2) * (2.0 * math.pi / wc)
+    mask = t_arr >= steady_start
+    ts = t_arr[mask]
+    ps = p_arr[mask] - float(np.mean(p_arr[mask]))
+    in_phase = 2.0 * float(np.mean(ps * np.sin(wc * ts)))
+    quadrature = 2.0 * float(np.mean(ps * np.cos(wc * ts)))
+    # Response to sin(wc * t) is |G| * sin(wc * t + phi) = |G|*(cos(phi)*sin + sin(phi)*cos)
+    phase_deg = math.degrees(math.atan2(quadrature, in_phase))
+    if phase_deg > 0.0:
+        phase_deg -= 360.0
+    measured_pm_deg = 180.0 + phase_deg
+
+    eff_delay = latency_s + 0.5 * rates.dt_imu
+    analytic_pm_deg = analytic_phase_margin_deg(wc, veh.tau_m, eff_delay)
+    return wc, measured_pm_deg, analytic_pm_deg
+
+
+def run_latency_sweep(
+    params: Params,
+    delays_s: tuple[float, ...] = (0.001, 0.003, 0.006, 0.010),
+) -> list[LatencySweepPoint]:
+    """Run Scenario S7 latency sweep comparing simulated phase margin vs eq:pmdelay."""
+    veh = params.vehicle
+    kw = params.gains.rate.kp[0]
+    dt_zoh = 0.5 * params.rates.dt_imu
+    points: list[LatencySweepPoint] = []
+    for td in delays_s:
+        eff_td = float(td) + dt_zoh
+        wc, pm_meas, pm_ana = measure_open_loop_rate_pm_sim(params, latency_s=float(td))
+        _, ku = critical_rate_gain(veh.j_xx, veh.tau_m, eff_td)
+        gm_db = 20.0 * math.log10(ku / kw)
+        points.append(
+            LatencySweepPoint(
+                latency_s=float(td),
+                effective_delay_s=eff_td,
+                wc=wc,
+                analytic_pm_deg=pm_ana,
+                measured_pm_deg=pm_meas,
+                gm_db=gm_db,
+                ku=ku,
+            )
+        )
+    return points
 
 
 def _interp_crossing(x: np.ndarray, y: np.ndarray, target: float) -> float | None:
