@@ -162,6 +162,20 @@ class SensorParams:
 
 
 @dataclass(frozen=True)
+class EstimatorParams:
+    """Estimator gains and noise covariance settings (ch06_estimation.tex)."""
+
+    complementary_tau: float
+    mahony_kp: float
+    mahony_ki: float
+    mahony_yaw_kp: float
+    mahony_accel_gate: float
+    kf_accel_angle_std: float
+    pos_kf_accel_std: float
+    pos_aiding_jerk_std: float
+
+
+@dataclass(frozen=True)
 class OneAxisPidTermsConfig:
     """Single-axis PID comparison benchmark (fig:pid_terms, ch07_control.tex). All SI."""
 
@@ -218,6 +232,7 @@ class Params:
     gains: GainsParams
     rates: RatesParams
     sensors: SensorParams
+    estimator: EstimatorParams
     one_axis: OneAxisParams
 
     def to_dict(self) -> dict[str, Any]:
@@ -286,6 +301,18 @@ def load_params(path: Path | str | None = None) -> Params:
         vel_noise_std=float(s["vel_noise_std"]),
     )
 
+    e = raw["estimator"]
+    estimator = EstimatorParams(
+        complementary_tau=float(e["complementary_tau"]),
+        mahony_kp=float(e["mahony_kp"]),
+        mahony_ki=float(e["mahony_ki"]),
+        mahony_yaw_kp=float(e["mahony_yaw_kp"]),
+        mahony_accel_gate=float(e["mahony_accel_gate"]),
+        kf_accel_angle_std=float(e["kf_accel_angle_std"]),
+        pos_kf_accel_std=float(e["pos_kf_accel_std"]),
+        pos_aiding_jerk_std=float(e["pos_aiding_jerk_std"]),
+    )
+
     oa = raw["one_axis"]
     pt = oa["pid_terms"]
     wu = oa["windup"]
@@ -326,5 +353,6 @@ def load_params(path: Path | str | None = None) -> Params:
         gains=gains,
         rates=rates,
         sensors=sensors,
+        estimator=estimator,
         one_axis=one_axis,
     )

@@ -47,6 +47,16 @@ sensors:
   pos_noise_std: 0.01                # m
   vel_noise_std: 0.02                # m/s
 
+estimator:
+  complementary_tau: 1.5             # s (eq:cfdiscrete, fig:estimators)
+  mahony_kp: 2.0                     # rad/s (2*zeta*wn for wn=1 rad/s, zeta=1)
+  mahony_ki: 1.0                     # rad/s^2 (wn^2, eq:mahony)
+  mahony_yaw_kp: 2.0                 # rad/s (external yaw fusion gain)
+  mahony_accel_gate: 0.25            # fractional | ||f|| - g | / g gate
+  kf_accel_angle_std: 0.035          # rad (~2 deg accel-derived tilt std)
+  pos_kf_accel_std: 0.50             # m/s^2 world-frame accel process std
+  pos_aiding_jerk_std: 1.5           # m/s^3 kinematic accel-aiding process std
+
 # Milestone M0 single-axis benchmark configurations (ch07_control.tex)
 one_axis:
   inertia: 1.0                       # kg*m^2 (unit inertia)
