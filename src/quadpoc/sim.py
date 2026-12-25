@@ -9,11 +9,12 @@ References:
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 import json
 from pathlib import Path
 import subprocess
-from typing import Any, Callable
+from typing import Any
 
 import numpy as np
 
@@ -122,7 +123,7 @@ def run_one_axis(
     step_fn = rk4_step if integrator == "rk4" else euler_step
 
     pid.reset()
-    n_steps = int(round(t_end / dt))
+    n_steps = round(t_end / dt)
     t_arr = np.arange(n_steps + 1, dtype=np.float64) * dt
 
     theta_arr = np.zeros(n_steps + 1, dtype=np.float64)
@@ -165,7 +166,7 @@ def run_one_axis(
             u_hold = out.u
             d_hold = dist
             state = step_fn(
-                lambda x: one_axis_rhs(x, u_hold, d_hold, inertia, damping),
+                lambda x, u=u_hold, d=d_hold: one_axis_rhs(x, u, d, inertia, damping),
                 state,
                 dt,
             )

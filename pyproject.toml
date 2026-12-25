@@ -19,6 +19,7 @@ analysis = [
 ]
 dev = [
     "pytest>=8.0",
+    "ruff>=0.6",
 ]
 
 [tool.hatch.build.targets.wheel]
@@ -28,3 +29,16 @@ packages = ["src/quadpoc"]
 pythonpath = ["src"]
 testpaths = ["tests"]
 addopts = "-q"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "N", "PT", "RUF"]
+# Allow standard mathematical/physics notation specified in the theory document (R, T, M, L, J).
+ignore = ["N802", "N803", "N806"]
+
+[tool.ruff.lint.isort]
+force-sort-within-sections = true

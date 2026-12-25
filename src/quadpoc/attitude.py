@@ -99,7 +99,9 @@ def quat_exp(omega_dt: np.ndarray) -> np.ndarray:
 
 def quat_dot(q: np.ndarray, omega: np.ndarray) -> np.ndarray:
     """Quaternion kinematic derivative q_dot = 0.5 * q (*) (0, omega) (eq:qdot)."""
-    pure_omega = np.array([0.0, float(omega[0]), float(omega[1]), float(omega[2])], dtype=np.float64)
+    pure_omega = np.array(
+        [0.0, float(omega[0]), float(omega[1]), float(omega[2])], dtype=np.float64
+    )
     return 0.5 * quat_mul(q, pure_omega)
 
 
@@ -210,7 +212,7 @@ def euler_rates_to_body_omega(
     theta: float,
     euler_dot: np.ndarray,
 ) -> np.ndarray:
-    """Map ZYX Euler rates (phi_dot, theta_dot, psi_dot) to body rates (p, q, r) (eq:omega_from_euler)."""
+    """Map ZYX Euler rates (phi_dot, theta_dot, psi_dot) to body rates (eq:omega_from_euler)."""
     dphi, dtheta, dpsi = float(euler_dot[0]), float(euler_dot[1]), float(euler_dot[2])
     cph, sph = math.cos(phi), math.sin(phi)
     cth, sth = math.cos(theta), math.sin(theta)

@@ -3,7 +3,8 @@
 References:
 - Orthogonal inverse mixer M^-1 = M^T D^-1: ch05_allocation.tex (eq:Minv, eq:mixer_inv)
 - Thrust-to-speed conversion: ch05_allocation.tex (eq:cmd)
-- Authority limits and shift-then-scale-yaw-first desaturation: ch05_allocation.tex (sec:saturation, eq:authority)
+- Authority limits and shift-then-scale-yaw-first desaturation:
+  ch05_allocation.tex (sec:saturation, eq:authority)
 
 Pure function of (T, tau, params) with no internal state so it ports directly to C++/Rust.
 """
@@ -41,7 +42,9 @@ def inverse_mixing_matrix(params: Params | VehicleParams) -> np.ndarray:
     m_fwd = mixing_matrix(veh)
     a = veh.a
     kappa = veh.kappa
-    d_inv = np.diag([1.0 / 4.0, 1.0 / (4.0 * a * a), 1.0 / (4.0 * a * a), 1.0 / (4.0 * kappa * kappa)])
+    d_inv = np.diag(
+        [1.0 / 4.0, 1.0 / (4.0 * a * a), 1.0 / (4.0 * a * a), 1.0 / (4.0 * kappa * kappa)]
+    )
     return m_fwd.T @ d_inv
 
 
@@ -91,7 +94,9 @@ def mix(
     """
     veh = _vehicle(params)
     tau_arr = np.asarray(tau, dtype=np.float64)
-    wrench_des = np.array([float(T), float(tau_arr[0]), float(tau_arr[1]), float(tau_arr[2])], dtype=np.float64)
+    wrench_des = np.array(
+        [float(T), float(tau_arr[0]), float(tau_arr[1]), float(tau_arr[2])], dtype=np.float64
+    )
 
     m_fwd = mixing_matrix(veh)
     m_inv = inverse_mixing_matrix(veh)

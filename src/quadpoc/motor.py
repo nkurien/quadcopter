@@ -3,7 +3,8 @@
 References:
 - Quadratic thrust and drag-torque law: ch04_actuators.tex (eq:kTkQ)
 - Reaction torque & spin handedness: ch04_actuators.tex (eq:reaction)
-- X-configuration motor layout & forward mixer M: ch04_actuators.tex (eq:layout, eq:wrench, eq:mixer_forward)
+- X-configuration motor layout & forward mixer M:
+  ch04_actuators.tex (eq:layout, eq:wrench, eq:mixer_forward)
 - First-order motor lag & limits: ch04_actuators.tex (eq:motorlag)
 """
 
@@ -24,7 +25,7 @@ def _vehicle(params: Params | VehicleParams) -> VehicleParams:
 
 
 def mixing_matrix(params: Params | VehicleParams) -> np.ndarray:
-    """Return 4x4 forward mixing matrix M mapping [T1..T4] -> [T, tau_x, tau_y, tau_z] (eq:mixer_forward)."""
+    """Return 4x4 forward mixer M: [T1..T4] -> [T, tau_x, tau_y, tau_z] (eq:mixer_forward)."""
     veh = _vehicle(params)
     a = veh.a
     kappa = veh.kappa
@@ -52,7 +53,7 @@ def thrusts_to_wrench(
     *,
     omega_dot: np.ndarray | None = None,
 ) -> tuple[float, np.ndarray]:
-    """Map rotor thrusts [T1..T4] to total thrust T and body torque tau (eq:wrench, eq:mixer_forward).
+    """Map rotor thrusts [T1..T4] to (T, tau) (eq:wrench, eq:mixer_forward).
 
     If ``omega_dot`` is provided and ``vehicle.rotor_inertia > 0``, adds the
     rotor angular-acceleration reaction torque -sum(d_i * J_r * omega_dot_i) to tau_z.
@@ -62,7 +63,9 @@ def thrusts_to_wrench(
     T = float(wrench[0])
     tau = wrench[1:4].copy()
     if omega_dot is not None and veh.rotor_inertia > 0.0:
-        tau[2] -= float(np.dot(SPIN_DIRECTIONS, veh.rotor_inertia * np.asarray(omega_dot, dtype=np.float64)))
+        tau[2] -= float(
+            np.dot(SPIN_DIRECTIONS, veh.rotor_inertia * np.asarray(omega_dot, dtype=np.float64))
+        )
     return T, tau
 
 
