@@ -17,6 +17,12 @@ from dataclasses import dataclass
 import math
 from typing import Literal
 
+import numpy as np
+
+from quadpoc.attitude import quat_conj, quat_mul, quat_normalize
+from quadpoc.estimator import StateEstimate
+from quadpoc.params import GainsParams, Params
+
 AntiWindupMode = Literal["backcalc", "clamp", "none"]
 
 
@@ -137,8 +143,11 @@ class PID:
             u = cfg.u_max
         saturated = u != u_raw
 
-        # Advance integral state with selected anti-windup strategy (sec:windup)
-        if cfg.anti_windup == "none":
+        # Advance integral state with selected anti-windup strategy (sec:windup).
+        # A controller with ki == 0 has no integrator; never accumulate back-calc offset.
+        if cfg.ki == 0.0:
+            delta_i = 0.0
+        elif cfg.anti_windup == "none":
             delta_i = cfg.ki * error * dt
         elif cfg.anti_windup == "clamp":
             pushing_further = saturated and (
@@ -184,7 +193,7 @@ class PID:
             return
         cfg = self.config
         st = self.state
-        if cfg.anti_windup == "none" or st.last_dt <= 0.0:
+        if cfg.ki == 0.0 or cfg.anti_windup == "none" or st.last_dt <= 0.0:
             return
 
         if u_applied is not None and cfg.anti_windup == "backcalc":
@@ -197,3 +206,102 @@ class PID:
         if pushing_further:
             st.integral -= st.last_integral_delta
             st.last_integral_delta = 0.0
+
+
+def quaternion_attitude_error(q_est: np.ndarray, q_ref: np.ndarray) -> np.ndarray:
+    """Shortest-path body-frame attitude error 2 * sgn(w_e) * u_e (eq:attq).
+
+    With q_e = q_est* (*) q_ref = (w_e, u_e) and sgn(0) := +1, returns the
+    small-angle-equivalent body-axis rotation vector driving q_est toward q_ref.
+    """
+    q_e = quat_mul(quat_conj(quat_normalize(q_est)), quat_normalize(q_ref))
+    sign = -1.0 if float(q_e[0]) < 0.0 else 1.0
+    return 2.0 * sign * q_e[1:4]
+
+
+class AttitudeRateController:
+    """Cascaded attitude (outer P) and angular-rate (inner PID) controller.
+
+    Reuses the single ``PID`` class for every axis in both loops (CLAUDE.md).
+    Sees only ``StateEstimate`` and attitude/rate references, never true state.
+
+    References:
+        eq:attq, eq:rateloop, eq:backcalc, tab:gains.
+    """
+
+    def __init__(
+        self,
+        params: Params | GainsParams,
+        *,
+        anti_windup: AntiWindupMode = "backcalc",
+        enable_rate_integrator: bool = True,
+        enable_rate_d: bool = True,
+    ) -> None:
+        gains = params.gains if isinstance(params, Params) else params
+        self.gains = gains
+        self.attitude_pids = [
+            PID(PIDConfig(kp=gains.attitude.kp[i], anti_windup="none")) for i in range(3)
+        ]
+        self.rate_pids = [
+            PID(
+                PIDConfig(
+                    kp=gains.rate.kp[i],
+                    ki=gains.rate.ki[i] if enable_rate_integrator else 0.0,
+                    kd=gains.rate.kd[i] if enable_rate_d else 0.0,
+                    d_cutoff_hz=gains.rate.d_cutoff_hz if gains.rate.kd[i] > 0.0 else None,
+                    kb=gains.rate.kb[i],
+                    anti_windup=anti_windup,
+                )
+            )
+            for i in range(3)
+        ]
+        self.omega_ref = np.zeros(3, dtype=np.float64)
+
+    def reset(self) -> None:
+        """Reset all loop integrators, D filters, and held references."""
+        for pid in self.attitude_pids:
+            pid.reset()
+        for pid in self.rate_pids:
+            pid.reset()
+        self.omega_ref = np.zeros(3, dtype=np.float64)
+
+    def update_attitude(
+        self,
+        est: StateEstimate,
+        q_ref: np.ndarray,
+        dt: float,
+    ) -> np.ndarray:
+        """Compute body-rate setpoint omega_ref from quaternion attitude error (eq:attq)."""
+        att_err = quaternion_attitude_error(est.q, q_ref)
+        self.omega_ref = np.array(
+            [self.attitude_pids[i].step(float(att_err[i]), 0.0, dt).u for i in range(3)],
+            dtype=np.float64,
+        )
+        return self.omega_ref.copy()
+
+    def update_rate(
+        self,
+        est: StateEstimate,
+        dt: float,
+        *,
+        omega_ref: np.ndarray | None = None,
+    ) -> np.ndarray:
+        """Compute body torque command tau from rate error (eq:rateloop)."""
+        target = self.omega_ref if omega_ref is None else np.asarray(omega_ref, dtype=np.float64)
+        return np.array(
+            [self.rate_pids[i].step(float(target[i]), float(est.omega[i]), dt).u for i in range(3)],
+            dtype=np.float64,
+        )
+
+    def notify_saturation(
+        self,
+        saturated: bool,
+        *,
+        tau_applied: np.ndarray | None = None,
+    ) -> None:
+        """Feed mixer saturation back to the rate-loop integrators (eq:backcalc)."""
+        if not saturated:
+            return
+        for i in range(3):
+            u_app = None if tau_applied is None else float(tau_applied[i])
+            self.rate_pids[i].notify_saturation(True, u_applied=u_app)
