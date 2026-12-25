@@ -44,7 +44,8 @@ cd docs/theory && latexmk -xelatex main.tex
   - `dynamics.py`: 6-DOF rigid-body ODE (`f(x, T, tau, params)`) and RK4 / quaternion-exponential steppers.
   - `motor.py`: X-frame mixing matrix `M`, quadratic thrust model, first-order motor lag.
   - `mixer.py`: orthogonal inverse mixer and shift-then-scale desaturation (yaw scaled first).
-  - `estimator.py`: `StateEstimate` interface and `PerfectEstimator` truth pass-through.
+  - `sensors.py`: seeded IMU (gyro noise/bias random walk, accelerometer specific force) and external position/yaw sensors.
+  - `estimator.py`: `PerfectEstimator`, `ComplementaryEstimator`, `MahonyEstimator` on `SO(3)`, two-state `ComplementaryKFEstimator`, and translational `(p, v)` Kalman filter.
   - `controllers.py`: single `PID` class plus cascaded `AttitudeRateController` (`eq:attq`, `eq:rateloop`).
   - `sim.py`: RK4 integrator, one-axis and multi-rate 6-DOF simulators, ring-buffer latency, `.npz` archive logging.
   - `analysis.py`: Routh-Hurwitz bounds, double-integrator LQR, Bode margins, linear S2 predictor, log-only plots and 3-D animation.
@@ -65,7 +66,7 @@ cd docs/theory && latexmk -xelatex main.tex
 - [x] **M0**: one-axis simulator, Routh and LQR checks, reproduced `fig_pid_terms`, `fig_windup`, `fig_bode`.
 - [x] **M1**: open-loop 6-DOF plant (`attitude.py`, `dynamics.py`, `motor.py`, `mixer.py`) and analytic tests.
 - [x] **M2**: rate and attitude control with a `Perfect` estimator, scenarios S1 and S2, 3-D animation.
-- [ ] **M3**: noisy/biased IMU, complementary, Mahony, and 2-state Kalman filters, scenario S5.
+- [x] **M3**: noisy/biased IMU, complementary, Mahony, and 2-state Kalman filters, scenario S5.
 - [ ] **M4**: D filter, latency ring buffer, saturation and anti-windup, scenarios S6, S7, S8.
 - [ ] **M5**: thrust-vector attitude reference, velocity and position loops, scenarios S3 and S4.
 - [ ] **M6**: automatic linearisation, Bode plots, and predicted vs simulated step responses.
