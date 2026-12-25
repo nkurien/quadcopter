@@ -75,6 +75,26 @@ class TestMotorDynamics:
         assert tau_with_jr[2] < tau_no_jr[2]
         assert rotor_thrusts(bank_jr.omega, v_jr).shape == (4,)
 
+    def test_zero_lag_instant_step_reset_and_validation(self, params: Params) -> None:
+        # Arrange
+        v_inst = VehicleParams(**{**params.vehicle.__dict__, "tau_m": 0.0})
+        init_omega = np.array([1000.0, 1200.0, 1400.0, 1600.0])
+        bank = MotorBank(v_inst, omega0=init_omega)
+        cmd = np.array([1800.0, 1900.0, 2000.0, 2100.0])
+
+        # Act
+        bank.step(cmd, dt=0.001)
+        after_step = bank.omega.copy()
+        bank.reset(0.0)
+
+        # Assert
+        np.testing.assert_allclose(after_step, cmd)
+        np.testing.assert_allclose(bank.omega, np.zeros(4))
+        with pytest.raises(ValueError, match="dt must be positive"):
+            motor_step(cmd, init_omega, dt=0.0, params=v_inst)
+        with pytest.raises(ValueError, match="Expected 4 rotor speeds"):
+            MotorBank(v_inst, omega0=np.zeros(3))
+
 
 class TestForwardMixingMatrix:
     """X-frame mixing matrix orthogonality and axis sign conventions (eq:mixer_forward)."""

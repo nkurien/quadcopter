@@ -131,3 +131,22 @@ class TestPIDFeedforwardAndAntiWindup:
         # Assert
         assert out.saturated
         assert pid.state.integral == 0.0
+
+    def test_invalid_config_and_dt_raise_and_reset_clears_state(self) -> None:
+        # Arrange
+        pid = PID(PIDConfig(kp=1.0, ki=5.0, kd=0.5, d_cutoff_hz=20.0))
+        pid.step(ref=1.0, meas=0.2, dt=0.01, meas_dot=1.0)
+
+        # Act
+        pid.reset()
+
+        # Assert
+        assert pid.state.integral == 0.0
+        assert pid.state.d_filtered == 0.0
+        assert pid.state.prev_meas is None
+        with pytest.raises(ValueError, match="u_min must be <= u_max"):
+            PID(PIDConfig(kp=1.0, u_min=2.0, u_max=1.0))
+        with pytest.raises(ValueError, match="Unsupported anti_windup"):
+            PID(PIDConfig(kp=1.0, anti_windup="invalid"))  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="dt must be positive"):
+            pid.step(ref=0.0, meas=0.0, dt=0.0)

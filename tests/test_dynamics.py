@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import math
 
 import numpy as np
@@ -60,6 +61,69 @@ class TestTranslationalDynamics:
         np.testing.assert_allclose(state.v, state0.v, atol=1e-9)
         np.testing.assert_allclose(state.q, state0.q, atol=1e-9)
         np.testing.assert_allclose(state.omega, state0.omega, atol=1e-9)
+
+    def test_external_lateral_force_accelerates_at_f_over_m(self, params: Params) -> None:
+        # Arrange
+        dt = params.rates.dt
+        t_end = 1.0
+        n_steps = round(t_end / dt)
+        f_ext = np.array([0.0, 0.1 * params.vehicle.hover_thrust, 0.0])
+        state = RigidBodyState.hover()
+
+        # Act
+        for _ in range(n_steps):
+            state = step_rigid_body(
+                state,
+                params.vehicle.hover_thrust,
+                np.zeros(3),
+                dt,
+                params,
+                f_ext=f_ext,
+            )
+
+        # Assert
+        expected_ay = f_ext[1] / params.vehicle.mass
+        assert state.v[1] == pytest.approx(expected_ay * t_end, abs=1e-9)
+        assert state.p[1] == pytest.approx(0.5 * expected_ay * (t_end**2), abs=1e-9)
+
+    def test_linear_body_drag_decays_velocity_exponentially(self, params: Params) -> None:
+        # Arrange
+        drag_c = 0.25
+        p_drag = dataclasses.replace(
+            params,
+            vehicle=dataclasses.replace(params.vehicle, drag_coeff=drag_c),
+        )
+        dt = p_drag.rates.dt
+        t_end = 2.0
+        v0 = np.array([3.0, -2.0, 0.0])
+        state = RigidBodyState(
+            p=np.zeros(3),
+            v=v0.copy(),
+            q=np.array([1.0, 0.0, 0.0, 0.0]),
+            omega=np.zeros(3),
+        )
+
+        # Act
+        for _ in range(round(t_end / dt)):
+            state = step_rigid_body(state, p_drag.vehicle.hover_thrust, np.zeros(3), dt, p_drag)
+
+        # Assert (dv/dt = -(c_d / m) v -> v(t) = v0 * exp(-(c_d / m) * t))
+        expected_v = v0 * math.exp(-(drag_c / p_drag.vehicle.mass) * t_end)
+        np.testing.assert_allclose(state.v, expected_v, atol=1e-9)
+
+    def test_invalid_state_shape_and_integrator_raise(self, params: Params) -> None:
+        # Arrange / Act / Assert
+        with pytest.raises(ValueError, match="Expected 13-element"):
+            RigidBodyState.from_array(np.zeros(12))
+        with pytest.raises(ValueError, match="Unsupported integration method"):
+            step_rigid_body(
+                RigidBodyState.hover(),
+                0.0,
+                np.zeros(3),
+                params.rates.dt,
+                params,
+                method="invalid",  # type: ignore[arg-type]
+            )
 
 
 class TestRotationalConservation:

@@ -168,3 +168,35 @@ class TestSensorNoiseBiasAndReproducibility:
         for k, meas in enumerate(outputs):
             expected_rate = 0.0 if k < delay_ticks else float(k - delay_ticks)
             assert meas.gyro[0] == pytest.approx(expected_rate, abs=1e-12)
+
+    def test_velocity_sensor_noise_reset_and_invalid_dt(self, params: Params) -> None:
+        # Arrange
+        sensors = SensorSuite(params, seed=5)
+        state = RigidBodyState(
+            p=np.zeros(3),
+            v=np.array([1.0, -2.0, 0.5]),
+            q=np.array([1.0, 0.0, 0.0, 0.0]),
+            omega=np.zeros(3),
+        )
+
+        # Act
+        m_first = sensors.sample(state, np.zeros(3), dt=0.001, include_vel=True)
+        vel_samples = np.array(
+            [
+                sensors.sample(state, np.zeros(3), dt=0.001, include_vel=True).vel
+                for _ in range(2000)
+            ]
+        )
+        sensors.reset(seed=5)
+        m_reset = sensors.sample(state, np.zeros(3), dt=0.001, include_vel=True)
+
+        # Assert
+        assert m_first.vel is not None
+        assert m_reset.vel is not None
+        np.testing.assert_array_equal(m_first.vel, m_reset.vel)
+        assert float(np.std(vel_samples - state.v)) == pytest.approx(
+            params.sensors.vel_noise_std,
+            rel=0.08,
+        )
+        with pytest.raises(ValueError, match="dt must be positive"):
+            sensors.sample(state, np.zeros(3), dt=0.0)
