@@ -1,0 +1,80 @@
+\chapter{Validation, roadmap and hardware path}
+\label{ch:validation}
+
+A simulator is only useful if it is trusted. This chapter defines how the PoC is judged (scenarios with quantitative acceptance criteria), the order in which it is built (milestones), and what must happen to move from simulation to a small real quadcopter and a C++ or Rust controller.
+
+\section{Acceptance scenarios}
+
+Each scenario runs with the reference vehicle and gains (\cref{tab:vehicle,tab:gains}); targets that cite a prediction come from the analysis in \cref{ch:tuning}.
+
+\begin{table}[ht]
+\centering
+\caption{Closed-loop acceptance scenarios.}
+\label{tab:scenarios}
+\begin{tabular}{@{}p{0.05\textwidth}p{0.30\textwidth}p{0.55\textwidth}@{}}
+\toprule
+\textbf{ID} & \textbf{Scenario} & \textbf{Acceptance criterion} \\
+\midrule
+S1 & Hover, perfect estimator & Position error $<\SI{1}{mm}$ after \SI{5}{s} \\
+S2 & Roll step $10^\circ$, perfect estimator & Overshoot $<5\%$; $2\%$ settling time within $10\%$ of the \SI{0.37}{s} predicted by the linear model with motor lag and delay (\cref{ch:tuning}) \\
+S3 & Position step \SI{1}{m} & Overshoot $<5\%$; settles (2\%) within \SI{10}{s}; tilt never exceeds $15^\circ$ \\
+S4 & Constant lateral force of $10\%$ of weight from $t=\SI{5}{s}$ & Position error returns below \SI{1}{cm} within \SI{20}{s}; steady tilt $\approx\arctan0.1=5.7^\circ$ \\
+S5 & Hover with noisy, biased IMU and estimator & Attitude RMS error $<1^\circ$; position RMS $<\SI{5}{cm}$ \\
+S6 & Large step ($60^\circ$) causing saturation & No windup overshoot beyond $10\%$ with anti-windup enabled; shows overshoot when disabled \\
+S7 & Latency sweep ($T_d$ from 1 to \SI{10}{ms}) & Measured phase margin follows \cref{eq:pmdelay}; instability onset matches the gain-margin prediction \\
+S8 & Motor-lag sweep & Stability boundary follows $K_p<K_d/\tau_m$ (\cref{eq:KpKd}) in the single-loop PD configuration \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+S7 and S8 deliberately probe the \emph{limits} of the theory: they check not that the loop works but that it fails where the mathematics says it should.
+
+\section{Milestones}
+
+\begin{enumerate}[label=\textbf{M\arabic*.},leftmargin=*]
+  \setcounter{enumi}{-1}
+  \item \textbf{One-axis simulator.} Reproduce \cref{fig:pid_terms,fig:windup,fig:bode} from code. Verify \cref{eq:routh_pid} and \cref{eq:lqr_pd}.
+  \item \textbf{Rigid body, motors, mixer (open loop).} \texttt{attitude.py}, \texttt{dynamics.py}, \texttt{motor.py}, \texttt{mixer.py} with every test of \cref{tab:tests} except the closed-loop ones.
+  \item \textbf{Rate and attitude control with a perfect estimator.} Scenarios S1, S2. 3-D animation of the vehicle.
+  \item \textbf{Sensors and estimators.} Complementary filter, Mahony filter, two-state Kalman filter; scenario S5.
+  \item \textbf{Realism.} D term with filter, latency, saturation and anti-windup; scenarios S6, S7, S8.
+  \item \textbf{Position control.} Thrust-vector attitude reference (\cref{eq:Rdes}), velocity and position loops, scenarios S3, S4.
+  \item \textbf{Analysis tooling.} Automatic linearisation, Bode plots and predicted step responses compared with simulation.
+  \item \textbf{Port.} Controller core (rate, attitude, mixer, estimator) re-implemented in C++ or Rust and validated against Python logs (below).
+  \item \textbf{Hardware.} Test stand, then a small real vehicle.
+\end{enumerate}
+
+\section{Porting the controller to C++ or Rust}
+
+Because the controller, mixer and estimator are pure functions of their inputs and a small state (the PID integrators and filter states), they port mechanically. Three practices make the port trustworthy:
+\begin{itemize}
+  \item \textbf{Golden-trace tests.} Run the Python simulation, record the exact inputs (sensor samples, references) and outputs (motor commands) of the controller for each scenario, and replay the same inputs through the C++/Rust implementation. Outputs must agree to within single-precision rounding. Any mismatch is a port bug, found without hardware.
+  \item \textbf{Embedded-friendly code.} Fixed-size arrays, no dynamic allocation, no recursion, single-precision floats (flight-class microcontrollers such as the STM32F4/F7 have hardware single-precision floating point), and a bounded execution time per tick.
+  \item \textbf{Same constants.} Gains, limits and filter coefficients are read from the same configuration file as the simulator, so tuning in simulation transfers.
+\end{itemize}
+Rust is attractive if memory safety and expressive types matter; C++ if you want to read and extend the existing open-source flight stacks (Betaflight, ArduPilot and PX4 are all C or C++).
+
+\section{From simulation to a real vehicle}
+
+The simulator is only as good as its parameters. Before flying anything, measure:
+\begin{itemize}
+  \item Mass and centre of mass (kitchen scale; balance on a pivot).
+  \item Inertia $J_{xx},J_{yy},J_{zz}$ by a bifilar-pendulum test: the oscillation period of the vehicle hung by two parallel threads gives $J=mgd^2T_p^2/(4\pi^2L)$ for suspension separation $2d$, thread length $L$ and period $T_p$ (for small oscillations).
+  \item Thrust and torque curves $k_T$, $k_Q$: a thrust stand with a load cell, recording thrust and rotor speed (via ESC telemetry or an optical tachometer) over a throttle sweep and fitting $T=k_T\omega^2$.
+  \item Motor time constant $\tau_m$: command a throttle step and fit a first-order response to the measured rotor speed.
+  \item Gyro noise density and bias stability: record a stationary log for tens of minutes and compute the Allan deviation.
+  \item End-to-end latency: from sensor sample to motor response, measured with a logic analyser or from log timestamps.
+\end{itemize}
+
+\begin{notebox}{Safety on the first flights}
+A flight controller is a machine that can destroy fingers. Develop with propellers \emph{off} on the bench; test attitude control on a tethered or pivoted test stand that limits the motion; run the first free flights outdoors over soft ground, with a physical arm switch and an independent failsafe that cuts the motors; and never fly near people until the vehicle has a clean log history. Treat every parameter change as a new, untested vehicle.
+\end{notebox}
+
+\section{Known limitations and risks}
+
+\begin{itemize}
+  \item \textbf{Model fidelity.} The quadratic rotor model ignores several real effects (\cref{ch:actuators}); high-speed and low-altitude flight will behave differently.
+  \item \textbf{Estimation in flight.} The accelerometer alone is a weak attitude reference for a quadcopter (\cref{ch:estimation}); real controllers add velocity aiding or drag models. The PoC's estimator tests assume modest manoeuvres.
+  \item \textbf{Yaw.} Yaw is unobservable without a magnetometer or other heading source, so the PoC treats yaw as externally referenced.
+  \item \textbf{Gain scheduling.} Gains tuned at hover thrust degrade at other thrust levels (the thrust-to-throttle mapping is nonlinear). The standard remedy (``thrust-PID attenuation'') is a possible extension.
+\end{itemize}

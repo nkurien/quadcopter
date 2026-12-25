@@ -1,0 +1,61 @@
+\chapter{Mathematical background}
+\label{app:background}
+
+This appendix collects identities used in the derivations so that the main text can be followed without a textbook to hand.
+
+\section{Vector identities}
+
+For $\vect a,\vect b,\vect c\in\R^3$:
+\begin{align}
+\vect a\times\vect b&=-\vect b\times\vect a, &
+\vect a\cdot(\vect b\times\vect c)&=\vect b\cdot(\vect c\times\vect a),\\
+\vect a\times(\vect b\times\vect c)&=\vect b(\vect a\!\cdot\!\vect c)-\vect c(\vect a\!\cdot\!\vect b), &
+\lVert\vect a\times\vect b\rVert^2&=\lVert\vect a\rVert^2\lVert\vect b\rVert^2-(\vect a\!\cdot\!\vect b)^2 .
+\end{align}
+The second identity in the first row implies $\vect a\cdot(\vect a\times\vect b)=0$, which was used to show that torque-free rotation conserves kinetic energy.
+
+\section{Skew-symmetric matrices}
+
+The matrix $\skewm{\vect a}$ of \cref{eq:Rdot} satisfies
+\begin{equation}
+\skewm{\vect a}\vect b=\vect a\times\vect b,\qquad
+\skewm{\vect a}^\top=-\skewm{\vect a},\qquad
+\vect R\skewm{\vect a}\vect R^\top=\skewm{\vect R\vect a}\quad(\vect R\in SO(3)).
+\end{equation}
+The last identity says that rotating the cross-product operator is the same as rotating its vector, and is what lets angular velocity be moved between frames. The matrix exponential $\exp(\skewm{\vect\omega}\,\dd t)=\vect I+\skewm{\vect\omega}\dd t+\tfrac12\skewm{\vect\omega}^2\dd t^2+\cdots$ is the rotation by angle $\lVert\vect\omega\rVert\dd t$ about $\vect\omega$ (Rodrigues' formula, \cref{sec:euler} and \cref{eq:qrot}).
+
+\section{Small-angle approximations}
+
+For $|x|\ll1$ rad: $\sin x\approx x-x^3/6$, $\cos x\approx1-x^2/2$, $\tan x\approx x+x^3/3$. At $x=0.1$\,rad ($5.7^\circ$) the first-order approximations $\sin x\approx x$ and $\tan x\approx x$ are accurate to about $0.17\%$ and $0.33\%$; at $0.35$\,rad ($20^\circ$), to about $2\%$ and $4\%$.
+
+\section{Laplace transform pairs}
+
+\begin{center}
+\begin{tabular}{@{}ll@{\qquad}ll@{}}
+\toprule
+$f(t)$ & $F(s)$ & $f(t)$ & $F(s)$ \\
+\midrule
+$\delta(t)$ & $1$ & $e^{-at}$ & $\dfrac{1}{s+a}$ \\[6pt]
+$1$ (unit step) & $\dfrac1s$ & $\sin\omega t$ & $\dfrac{\omega}{s^2+\omega^2}$ \\[6pt]
+$t$ & $\dfrac1{s^2}$ & $\cos\omega t$ & $\dfrac{s}{s^2+\omega^2}$ \\[6pt]
+$\dfrac{t^{n}}{n!}$ & $\dfrac{1}{s^{n+1}}$ & $e^{-at}\sin\omega t$ & $\dfrac{\omega}{(s+a)^2+\omega^2}$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\section{Matrix calculus used in the Kalman derivation}
+
+For a matrix variable $\vect X$ and constant $\vect A$ (with $\vect A$ symmetric where stated):
+\begin{equation}
+\frac{\partial\tr(\vect A\vect X)}{\partial\vect X}=\vect A^\top,\qquad
+\frac{\partial\tr(\vect X\vect A\vect X^\top)}{\partial\vect X}=\vect X(\vect A+\vect A^\top)=2\vect X\vect A\ \ (\vect A=\vect A^\top).
+\end{equation}
+In \cref{ch:estimation} the first identity gives $-2\vect P^-\vect H^\top$ from the term $-2\tr(\vect K\vect H\vect P^-)$ in the expanded posterior covariance (using $\vect P^-=\vect P^{-\top}$), and the second gives $2\vect K(\vect H\vect P^-\vect H^\top+\vect R_m)$ from the quadratic terms.
+
+\section{Linear algebra facts used}
+
+\begin{itemize}
+  \item If the rows of a square matrix $\vect M$ are orthogonal with squared norms $d_i$, then $\vect M\vect M^\top=\diag(d_i)$ and $\vect M^{-1}=\vect M^\top\diag(d_i)^{-1}$ (\cref{ch:allocation}).
+  \item A cubic $a_3s^3+a_2s^2+a_1s+a_0$ with positive coefficients has all roots in the open left half-plane iff $a_2a_1>a_3a_0$ (\cref{sec:stability}).
+  \item The product of two orthogonal matrices is orthogonal, and $\det(\vect R_1\vect R_2)=\det\vect R_1\det\vect R_2$; hence $SO(3)$ is closed under multiplication.
+\end{itemize}

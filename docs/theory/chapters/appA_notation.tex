@@ -1,0 +1,58 @@
+\chapter{Notation}
+\label{app:notation}
+
+\begin{longtable}{@{}>{\raggedright\arraybackslash}p{0.20\textwidth}>{\raggedright\arraybackslash}p{0.48\textwidth}>{\raggedright\arraybackslash}p{0.20\textwidth}@{}}
+\toprule
+\textbf{Symbol} & \textbf{Meaning} & \textbf{Unit} \\
+\midrule
+\endfirsthead
+\toprule
+\textbf{Symbol} & \textbf{Meaning} & \textbf{Unit} \\
+\midrule
+\endhead
+\multicolumn{3}{@{}l}{\textit{Frames, kinematics}}\\
+$\mathcal W,\mathcal B$ & world frame ($z$ up), body frame (FLU) & --- \\
+$\vect p,\vect v$ & position and velocity in $\mathcal W$ & m, m/s \\
+$\vect R\in SO(3)$ & rotation, body to world & --- \\
+$\vect q=(w,\vect u)$ & unit quaternion, Hamilton, scalar first & --- \\
+$\phi,\theta,\psi$ & roll, pitch, yaw ($Z$-$Y$-$X$) & rad \\
+$\vect\omega=(p,q,r)$ & body angular velocity in $\mathcal B$ & rad/s \\
+$\skewm{\vect a}$ & skew-symmetric matrix with $\skewm{\vect a}\vect b=\vect a\times\vect b$ & --- \\
+$\qmul$, $\vect q\qc$ & quaternion product, conjugate & --- \\
+\midrule
+\multicolumn{3}{@{}l}{\textit{Vehicle and rotors}}\\
+$m$, $g$ & mass, gravitational acceleration & kg, m/s$^2$ \\
+$\inertia=\diag(J_{xx},J_{yy},J_{zz})$ & inertia tensor & kg\,m$^2$ \\
+$\ell$, $a=\ell/\sqrt2$ & motor distance, axis offset & m \\
+$T$, $T_i$ & total thrust, thrust of rotor $i$ & N \\
+$\vect\tau=(\tau_x,\tau_y,\tau_z)$ & body torque & N\,m \\
+$\omega_i$ & rotor $i$ angular speed & rad/s \\
+$k_T$, $k_Q$, $\kappa=k_Q/k_T$ & thrust, drag-torque coefficients, ratio & see text, m \\
+$d_i=\pm1$ & spin direction of rotor $i$ (+1 anticlockwise) & --- \\
+$\tau_m$ & motor time constant & s \\
+$\vect M$ & mixing matrix, $(T,\vect\tau)=\vect M\vect T$ & --- \\
+\midrule
+\multicolumn{3}{@{}l}{\textit{Estimation}}\\
+$\vect\omega_m$, $\vect f_m$ & gyro and accelerometer measurements & rad/s, m/s$^2$ \\
+$\vect b_g$, $\vect b_a$ & gyro and accelerometer bias & rad/s, m/s$^2$ \\
+$\sigma_c$, $\sigma_d$ & continuous noise density, discrete standard deviation & --- \\
+$\tau$, $k$, $\alpha$ & complementary filter time constant, gain, discrete coefficient & s, 1/s, --- \\
+$k_P$, $k_I$ & Mahony filter gains & 1/s, 1/s$^2$ \\
+$\vect F,\vect H,\vect Q,\vect R_m,\vect P,\vect K$ & Kalman filter matrices (model, measurement, process noise, measurement noise, covariance, gain) & --- \\
+\midrule
+\multicolumn{3}{@{}l}{\textit{Control}}\\
+$e,r,y,u$ & error, reference, output, control signal & --- \\
+$K_p,K_i,K_d$ & PID gains (parallel form) & --- \\
+$T_i,T_d$ & integral and derivative times (standard form) & s \\
+$G(s),C(s),L(s)$ & plant, controller, loop transfer function & --- \\
+$S(s),T(s)$ & sensitivity, complementary sensitivity & --- \\
+$\chi(s)$ & closed-loop characteristic polynomial & --- \\
+$\omega_n,\zeta$ & natural frequency, damping ratio & rad/s, --- \\
+$\omega_c,\omega_{pc}$ & gain and phase crossover frequencies & rad/s \\
+$\mathrm{PM},\mathrm{GM}$ & phase and gain margins & deg, dB \\
+$T_d$ & pure delay (do not confuse with the derivative time) & s \\
+$K_\omega,K_\phi,K_{vp},K_{pp}$ & rate, attitude, velocity, position loop gains & see \cref{tab:gains} \\
+$\tau_c$ & closed-loop time constant of the rate loop, $J/K_\omega$ & s \\
+$\vect q_e$, $\vect\omega_{\mathrm{ref}}$ & attitude error quaternion, commanded rate & --- \\
+\bottomrule
+\end{longtable}

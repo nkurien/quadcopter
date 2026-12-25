@@ -1,0 +1,165 @@
+\chapter{Rotors and motors}
+\label{ch:actuators}
+
+The controller does not command thrust and torque directly. It commands motor speeds, and the propellers turn those speeds into forces.
+This chapter derives the force and torque of one rotor, the geometry of four rotors in an X configuration, and the dynamics of the motor that drives each one.
+
+\section{Rotor thrust and torque}
+
+\subsection{Dimensional analysis}
+
+A propeller of diameter $D$ spinning at $n$ revolutions per second in air of density $\rho$ produces thrust $T$ and aerodynamic drag torque $Q$.
+These can depend only on $\rho$, $n$, $D$, the dynamic viscosity $\mu$, and the axial inflow speed $V$.
+By the Buckingham $\pi$ theorem the three base dimensions (mass, length, time) leave two dimensionless groups for $T$, namely $T/(\rho n^2D^4)$ and the advance ratio $J_a=V/(nD)$ (viscosity enters through a Reynolds number that varies slowly and is absorbed into the coefficients). Hence
+\begin{equation}
+T=C_T(J_a)\,\rho\,n^2D^4,\qquad Q=C_Q(J_a)\,\rho\,n^2D^5 .
+\label{eq:CT}
+\end{equation}
+For a hovering or slow-moving vehicle $J_a\approx0$, so $C_T$ and $C_Q$ are constants (measured on a thrust stand). With $\omega=2\pi n$,
+\begin{equation}
+\boxed{T=k_T\,\omega^2,\qquad Q=k_Q\,\omega^2},\qquad
+k_T=\frac{C_T\rho D^4}{4\pi^2},\quad k_Q=\frac{C_Q\rho D^5}{4\pi^2}.
+\label{eq:kTkQ}
+\end{equation}
+The ratio $\kappa=k_Q/k_T$ has units of length and is the quantity that links thrust to yaw torque (\cref{sec:geometry}).
+
+\subsection{Momentum theory (why \texorpdfstring{$T\propto\omega^2$}{T proportional to omega squared} and what it costs)}
+
+Model the rotor as an actuator disk of area $A=\pi D^2/4$ that accelerates air downwards. In hover, air far above is at rest, the speed through the disk is the induced velocity $v_i$, and far below it is $2v_i$ (by energy conservation across the disk). The mass flow is $\dot m=\rho Av_i$, so
+\begin{equation}
+T=\dot m\,(2v_i)=2\rho A\,v_i^2\quad\Longrightarrow\quad v_i=\sqrt{\frac{T}{2\rho A}},
+\label{eq:momentum}
+\end{equation}
+and the ideal power is $P=Tv_i=T^{3/2}/\sqrt{2\rho A}$.
+Blade-element theory gives an induced velocity proportional to the tip speed $\omega D/2$, which together with \cref{eq:momentum} recovers $T\propto\omega^2$.
+The power law $P\propto T^{3/2}$ shows why larger, slower propellers are more efficient, a design fact the PoC does not need but which explains the hover-throttle behaviour of real vehicles.
+
+\begin{notebox}{What the quadratic law ignores}
+Real propellers change thrust with forward speed (translational lift), with proximity to the ground, with the other rotors' wash, and with battery voltage. The PoC keeps $k_T$ constant; \cref{ch:validation} lists these as extension points.
+\end{notebox}
+
+\section{Reaction torque and spin direction}
+
+A propeller spinning with angular velocity $+\omega\,\ez$ (anticlockwise seen from above) feels an aerodynamic drag torque $-Q\,\ez$ from the air. The motor must supply $+Q\,\ez$ to keep it spinning at constant speed, so by Newton's third law the motor applies $-Q\,\ez$ to the airframe.
+\emph{An anticlockwise rotor therefore yaws the body clockwise}, and vice versa.
+Let $d_i=+1$ for an anticlockwise rotor and $d_i=-1$ for a clockwise one. The reaction torque on the body is
+\begin{equation}
+\vect\tau_{Q,i}=-\,d_i\,Q_i\,\ez=-\,d_i\,k_Q\,\omega_i^2\,\ez .
+\label{eq:reaction}
+\end{equation}
+Alternating $d_i$ around the frame lets the four reaction torques cancel at hover, which is why a quadcopter needs two rotors of each handedness. Changing the speed of the clockwise pair relative to the anticlockwise pair produces yaw.
+
+\section{Motor geometry (X configuration)}
+\label{sec:geometry}
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[>=Stealth,scale=1.0]
+  \def\s{1.55}
+  \coordinate (O) at (0,0);
+  \coordinate (M1) at (-\s,\s);  \coordinate (M2) at (-\s,-\s);
+  \coordinate (M3) at (\s,-\s);  \coordinate (M4) at (\s,\s);
+  \foreach \m in {M1,M2,M3,M4} \draw[line width=2.2pt,black!55] (O) -- (\m);
+  \fill[black!70] (O) circle (0.28);
+  \foreach \m/\n in {M1/1,M2/2,M3/3,M4/4} {
+    \draw[fill=cBlue!12,draw=cBlue!80!black,thick] (\m) circle (0.62);
+    \node[font=\bfseries] at (\m) {M\n};
+  }
+  % spin arrows: M1, M3 anticlockwise ; M2, M4 clockwise
+  \foreach \m in {M1,M3} \draw[->,cOrange,thick] ($(\m)+(40:0.82)$) arc[start angle=40,end angle=300,radius=0.82];
+  \foreach \m in {M2,M4} \draw[->,cViolet,thick] ($(\m)+(140:0.82)$) arc[start angle=140,end angle=-120,radius=0.82];
+  % body axes: x forward (up on page), y left (left on page)
+  \draw[->,very thick] (O) -- (0,2.9) node[above] {$x$ (forward)};
+  \draw[->,very thick] (O) -- (-2.9,0) node[left] {$y$ (left)};
+  \draw (O) circle (0.11); \fill (O) circle (0.03);
+  \node[font=\footnotesize,anchor=west] at (0.32,-0.28) {$z$ out of page};
+  % labels
+  \node[font=\footnotesize,cOrange!80!black,align=center] at (-3.55,2.5) {anticlockwise\\$d=+1$};
+  \node[font=\footnotesize,cViolet!80!black,align=center] at (3.55,2.5) {clockwise\\$d=-1$};
+  \draw[<->,gray] (-\s,-2.45) -- (0,-2.45) node[midway,below,font=\footnotesize] {$a$};
+  \draw[<->,gray] (3.0,0) -- (3.0,\s) node[midway,right,font=\footnotesize] {$a$};
+  \draw[dashed,gray] (-\s,-\s-0.62) -- (-\s,-2.5);
+  \draw[dashed,gray] (\s+0.62,\s) -- (3.05,\s);
+  \draw[dashed,gray] (\s+0.62,0) -- (3.05,0);
+\end{tikzpicture}
+\caption{Top view of the X-configuration quadcopter. Motor $i$ sits at $(x_i,y_i)=(\pm a,\pm a)$ with $a=\ell/\sqrt2$. Diagonal motors share a spin direction.}
+\label{fig:layout}
+\end{figure}
+
+Number the motors as in \cref{fig:layout}: M1 front-left, M2 rear-left, M3 rear-right, M4 front-right, with positions and spin directions
+\begin{equation}
+\begin{array}{c|cccc}
+ & \text{M1} & \text{M2} & \text{M3} & \text{M4}\\\hline
+(x_i,y_i) & (a,a) & (-a,a) & (-a,-a) & (a,-a)\\
+d_i & +1 & -1 & +1 & -1
+\end{array}
+\label{eq:layout}
+\end{equation}
+
+Rotor $i$ produces force $T_i\,\ez$ at position $\vect r_i=(x_i,y_i,0)$, hence a torque about the centre of mass $\vect r_i\times T_i\ez=(y_iT_i,\ -x_iT_i,\ 0)$. Adding the reaction torque \cref{eq:reaction}, the total thrust and torque on the body are
+\begin{equation}
+T=\sum_iT_i,\qquad
+\tau_x=\sum_iy_iT_i,\qquad
+\tau_y=-\sum_ix_iT_i,\qquad
+\tau_z=-\sum_id_i\,\kappa\,T_i,
+\label{eq:wrench}
+\end{equation}
+where $Q_i=\kappa T_i$ was used. Substituting the layout gives the same relation in matrix form, which is the object the mixer will invert:
+\begin{equation}
+\begin{bmatrix}T\\\tau_x\\\tau_y\\\tau_z\end{bmatrix}
+=\underbrace{\begin{bmatrix}
+1&1&1&1\\
+a&a&-a&-a\\
+-a&a&a&-a\\
+-\kappa&\kappa&-\kappa&\kappa
+\end{bmatrix}}_{\vect M}
+\begin{bmatrix}T_1\\T_2\\T_3\\T_4\end{bmatrix}.
+\label{eq:mixer_forward}
+\end{equation}
+Sanity checks: raising the left motors (M1, M2) increases $\tau_x$ (positive roll rotates the left side up); raising the rear motors (M2, M3) increases $\tau_y$ (positive pitch is nose down); raising the clockwise pair (M2, M4) gives $\tau_z>0$ (a clockwise propeller's reaction torque on the body is anticlockwise, by \cref{eq:reaction}).
+
+\section{Motor dynamics}
+
+\subsection{DC motor model}
+
+A brushless motor driven by an ESC behaves, to a good approximation, like a DC motor. Its electrical and mechanical equations are
+\begin{equation}
+V=R_m\,i+K_e\,\omega,\qquad
+J_r\,\dot\omega=K_t\,i-k_Q\,\omega^2-b_f\,\omega,
+\label{eq:dcmotor}
+\end{equation}
+where $V$ is the effective voltage, $R_m$ the winding resistance, $K_e$ the back-EMF constant, $K_t$ the torque constant, $J_r$ the rotor-plus-propeller inertia, and $b_f$ viscous friction. Neglecting inductance (it is fast compared with the mechanics) and eliminating $i$,
+\begin{equation}
+J_r\,\dot\omega=\frac{K_t}{R_m}\bigl(V-K_e\omega\bigr)-k_Q\omega^2-b_f\omega .
+\label{eq:motor_full}
+\end{equation}
+
+\subsection{First-order approximation}
+
+Linearise \cref{eq:motor_full} about an operating speed $\omega_0$ with perturbations $\delta\omega,\delta V$. The only nonlinear term is $k_Q\omega^2\approx k_Q\omega_0^2+2k_Q\omega_0\,\delta\omega$, so
+\[
+J_r\,\delta\dot\omega=-\Bigl(\frac{K_tK_e}{R_m}+b_f+2k_Q\omega_0\Bigr)\delta\omega+\frac{K_t}{R_m}\,\delta V .
+\]
+This is a first-order system with time constant
+\begin{equation}
+\tau_m=\frac{J_r}{\dfrac{K_tK_e}{R_m}+b_f+2k_Q\omega_0}.
+\label{eq:taum}
+\end{equation}
+The aerodynamic term $2k_Q\omega_0$ speeds up the motor at higher speed, but the dominant effect is the rotor inertia: a heavier propeller means a larger $\tau_m$. In the PoC, the whole chain from controller output through ESC to rotor speed is represented by a single lag:
+\begin{equation}
+\boxed{\dot\omega_i=\frac{1}{\tau_m}\bigl(\omega_{i,\mathrm{cmd}}-\omega_i\bigr),\qquad \omega_i\in[\omega_{\min},\omega_{\max}]}
+\label{eq:motorlag}
+\end{equation}
+with the clamp applied to the \emph{command}. In the Laplace domain the actuator is $1/(\tau_ms+1)$. This lag is the single most important non-ideality for tuning, because it adds phase lag inside the fastest loop (\cref{sec:margins}).
+
+\subsection{Hover and limits}
+
+At hover each rotor carries $mg/4$, so
+\begin{equation}
+\omega_h=\sqrt{\frac{mg}{4k_T}} .
+\end{equation}
+For the reference vehicle $\omega_h=\SI{2022}{rad/s}$, which is $67\%$ of $\omega_{\max}$: there is headroom to accelerate upwards, and torque authority is limited by $\omega_{\max}$ and by the fact that $\omega\ge0$ (\cref{sec:saturation}).
+
+\begin{pocbox}{motor model}
+\texttt{motor.py} holds four rotor speeds as state. Each simulation step advances \cref{eq:motorlag} (exactly, using $\omega\leftarrow\omega_{\mathrm{cmd}}+(\omega-\omega_{\mathrm{cmd}})e^{-\Delta t/\tau_m}$ for a constant command), converts to thrust with $T_i=k_T\omega_i^2$, and returns $(T,\vect\tau)=\vect M\vect T$. The rotor angular acceleration also produces a small reaction torque $J_r\dot\omega_i$ on the frame (\emph{rotor inertia torque}); it is included behind a flag, since it matters for yaw response.
+\end{pocbox}

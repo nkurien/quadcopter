@@ -1,0 +1,146 @@
+\chapter{Rigid-body dynamics}
+\label{ch:dynamics}
+
+With the kinematics of \cref{ch:frames} in hand, this chapter adds the \emph{forces}: Newton's second law for translation and Euler's equation for rotation.
+Together with the motor model of \cref{ch:actuators} they form the complete plant that the controller has to stabilise.
+
+\section{State and inputs}
+
+The vehicle is a rigid body of mass $m$ and constant inertia tensor $\inertia$.
+Its state is
+\begin{equation}
+\vect x=\bigl(\vect p,\ \vect v,\ \vect q,\ \vect\omega\bigr),\qquad
+\vect p,\vect v\in\R^3\ (\text{world frame}),\quad \vect q\in\R^4,\quad \vect\omega\in\R^3\ (\text{body frame}),
+\end{equation}
+which has $3+3+4+3=13$ components, or 12 degrees of freedom once $\lVert\vect q\rVert=1$ is accounted for.
+The inputs are the total thrust $T$ along the body $z$ axis and the body torque $\vect\tau=(\tau_x,\tau_y,\tau_z)$; \cref{ch:actuators,ch:allocation} relate them to the four motors.
+
+\section{Translational dynamics}
+
+Newton's second law in the (inertial) world frame is $m\ddot{\vect p}=\sum\vect F$.
+The forces are gravity $-mg\,\ez$ and thrust, which acts along the body $z$ axis; that axis has world coordinates $\vect R\ez$ (the third column of $\vect R$). Hence
+\begin{equation}
+m\,\dot{\vect v}=-mg\,\ez+T\,\vect R\,\ez+\vect F_{\mathrm{drag}},\qquad \dot{\vect p}=\vect v.
+\label{eq:trans}
+\end{equation}
+Using \cref{eq:Rfull}, the thrust direction is
+\begin{equation}
+\vect R\,\ez=\begin{bmatrix}\cps\sth\cph+\sps\sph\\ \sps\sth\cph-\cps\sph\\ \cth\cph\end{bmatrix}.
+\label{eq:thrustdir}
+\end{equation}
+The optional drag term is linear in the world-frame velocity, $\vect F_{\mathrm{drag}}=-c_d\,\vect v$, which is adequate for small vehicles at moderate speed and is zero by default.
+
+Two observations will be used repeatedly.
+First, the vertical acceleration is $\ddot z=\tfrac{T}{m}\cth\cph-g$, so \emph{tilting the vehicle costs vertical thrust}; the controller compensates by dividing by $\cth\cph$ (\cref{sec:thrustvec}).
+Second, the horizontal acceleration is $\tfrac Tm$ times the horizontal part of \cref{eq:thrustdir}, so \emph{the only way to accelerate sideways is to tilt}.
+This is why a quadcopter is under-actuated: four inputs ($T,\tau_x,\tau_y,\tau_z$) control six degrees of freedom, and horizontal position is reached only indirectly through attitude.
+
+\section{Rotational dynamics}
+
+\subsection{Angular momentum and the inertia tensor}
+
+The angular momentum about the centre of mass is $\vect L=\inertia\vect\omega$ where $\inertia$ is the inertia tensor in body coordinates,
+\begin{equation}
+\inertia=\sum_i m_i\bigl(\lVert\vect r_i\rVert^2\vect I-\vect r_i\vect r_i^\top\bigr)
+=\begin{bmatrix}J_{xx}&-J_{xy}&-J_{xz}\\-J_{xy}&J_{yy}&-J_{yz}\\-J_{xz}&-J_{yz}&J_{zz}\end{bmatrix}.
+\end{equation}
+For a vehicle that is symmetric about both horizontal body planes the off-diagonal products of inertia vanish and $\inertia=\diag(J_{xx},J_{yy},J_{zz})$.
+For four equal motor masses $m_m$ at $(\pm a,\pm a,0)$ plus a central body with inertia $\inertia_c$,
+\begin{equation}
+J_{xx}=J_{yy}=J^{c}_{xx}+4m_ma^2,\qquad J_{zz}=J^{c}_{zz}+8m_ma^2,
+\end{equation}
+since each motor has $y^2+z^2=a^2$ about $x$ and $x^2+y^2=2a^2$ about $z$.
+In practice $\inertia$ is measured by a bifilar-pendulum test rather than computed.
+
+\subsection{Euler's equation}
+
+\begin{keybox}{Result: Euler's rotation equation}
+\begin{equation}
+\inertia\,\dot{\vect\omega}=\vect\tau-\vect\omega\times\bigl(\inertia\vect\omega\bigr).
+\label{eq:euler}
+\end{equation}
+\end{keybox}
+
+\begin{derivation}
+In an inertial frame, torque is the rate of change of angular momentum: $\dot{\vect L}_{\mathcal W}=\vect\tau_{\mathcal W}$. Write $\vect L_{\mathcal W}=\vect R\vect L_{\mathcal B}$ with $\vect L_{\mathcal B}=\inertia\vect\omega$. Differentiating and using \cref{eq:Rdot},
+\[
+\dot{\vect L}_{\mathcal W}=\dot{\vect R}\vect L_{\mathcal B}+\vect R\dot{\vect L}_{\mathcal B}
+=\vect R\bigl(\vect\omega\times\vect L_{\mathcal B}+\dot{\vect L}_{\mathcal B}\bigr).
+\]
+Setting this equal to $\vect R\vect\tau_{\mathcal B}$ and cancelling $\vect R$ gives $\dot{\vect L}_{\mathcal B}+\vect\omega\times\vect L_{\mathcal B}=\vect\tau_{\mathcal B}$. Since $\inertia$ is constant in the body frame, $\dot{\vect L}_{\mathcal B}=\inertia\dot{\vect\omega}$, which is \cref{eq:euler}.
+\end{derivation}
+
+For $\inertia=\diag(J_{xx},J_{yy},J_{zz})$ and $\vect\omega=(p,q,r)$, expanding the cross product $\vect\omega\times\inertia\vect\omega=\bigl((J_{zz}-J_{yy})qr,\ (J_{xx}-J_{zz})rp,\ (J_{yy}-J_{xx})pq\bigr)$ gives
+\begin{equation}
+\begin{aligned}
+J_{xx}\,\dot p&=\tau_x-(J_{zz}-J_{yy})\,qr,\\
+J_{yy}\,\dot q&=\tau_y-(J_{xx}-J_{zz})\,rp,\\
+J_{zz}\,\dot r&=\tau_z-(J_{yy}-J_{xx})\,pq.
+\end{aligned}
+\label{eq:euler_comp}
+\end{equation}
+The coupling terms are the \emph{gyroscopic} terms. They are products of two angular rates, so they are negligible near hover but matter during fast manoeuvres and flips.
+
+\subsection{Properties used as simulator tests}
+\label{sec:conserved}
+
+For torque-free motion ($\vect\tau=\vect 0$) two quantities are conserved, and both are exact checks on the integrator:
+\begin{align}
+\text{kinetic energy:}\quad & E_r=\tfrac12\vect\omega^\top\inertia\vect\omega, &
+\text{angular-momentum magnitude:}\quad & \lVert\vect L_{\mathcal B}\rVert=\lVert\inertia\vect\omega\rVert .
+\end{align}
+(Proof: $\dot E_r=\vect\omega^\top\inertia\dot{\vect\omega}=-\vect\omega^\top(\vect\omega\times\inertia\vect\omega)=0$ since $\vect\omega\perp\vect\omega\times\vect y$; and $\tfrac{\dd}{\dd t}\tfrac12\lVert\vect L_{\mathcal B}\rVert^2=\vect L_{\mathcal B}^\top(-\vect\omega\times\vect L_{\mathcal B})=0$ likewise.)
+
+\section{Complete model}
+
+Collecting \cref{eq:trans,eq:qdot,eq:euler}:
+\begin{equation}
+\boxed{
+\begin{aligned}
+\dot{\vect p}&=\vect v,\\
+\dot{\vect v}&=-g\,\ez+\tfrac{T}{m}\,\vect R(\vect q)\,\ez-\tfrac{c_d}{m}\vect v,\\
+\dot{\vect q}&=\tfrac12\,\vect q\qmul(0,\vect\omega),\\
+\inertia\,\dot{\vect\omega}&=\vect\tau-\vect\omega\times\inertia\vect\omega .
+\end{aligned}}
+\label{eq:fullmodel}
+\end{equation}
+This is a nonlinear system with strong coupling between attitude and translation.
+The controller does not cancel the nonlinearity; it relies on the fact that, near hover, the model simplifies drastically.
+
+\section{Linearisation about hover}
+\label{sec:linearisation}
+
+Consider small perturbations about hover: $\phi,\theta$ small, $\psi$ arbitrary but slowly varying, thrust $T=mg+\delta T$, small rates, and small torque.
+
+\begin{derivation}
+\emph{Rotation.} Dropping products of small quantities in \cref{eq:euler_comp} (the gyroscopic terms) and using $\dot\phi\approx p$, $\dot\theta\approx q$, $\dot\psi\approx r$ from \cref{eq:euler_rates},
+\begin{equation}
+J_{xx}\,\ddot\phi=\tau_x,\qquad J_{yy}\,\ddot\theta=\tau_y,\qquad J_{zz}\,\ddot\psi=\tau_z.
+\label{eq:lin_rot}
+\end{equation}
+\emph{Vertical translation.} From $\ddot z=\tfrac Tm\cth\cph-g$ with $\cth\cph\approx1$: $m\,\ddot z=\delta T$.
+
+\emph{Horizontal translation.} Expand \cref{eq:thrustdir} to first order, $\vect R\ez\approx(\cps\theta+\sps\phi,\ \sps\theta-\cps\phi,\ 1)$, and use $T\approx mg$:
+\begin{equation}
+\ddot x\approx g(\theta\cps+\phi\sps),\qquad \ddot y\approx g(\theta\sps-\phi\cps).
+\label{eq:lin_trans}
+\end{equation}
+For $\psi=0$ these become $\ddot x=g\theta$ and $\ddot y=-g\phi$.
+\end{derivation}
+
+In the Laplace domain (\cref{sec:laplace}) the linearised model is therefore four decoupled chains of integrators:
+\begin{equation}
+\begin{aligned}
+\text{altitude:}&\quad \frac{Z(s)}{\delta T(s)}=\frac{1}{ms^2},\\[2pt]
+\text{yaw:}&\quad \frac{\Psi(s)}{\tau_z(s)}=\frac{1}{J_{zz}s^2},\\[2pt]
+\text{roll}\to\text{lateral:}&\quad \frac{\Phi(s)}{\tau_x(s)}=\frac{1}{J_{xx}s^2},\ \ \frac{Y(s)}{\Phi(s)}=-\frac{g}{s^2},\\[2pt]
+\text{pitch}\to\text{forward:}&\quad \frac{\Theta(s)}{\tau_y(s)}=\frac{1}{J_{yy}s^2},\ \ \frac{X(s)}{\Theta(s)}=\frac{g}{s^2}.
+\end{aligned}
+\label{eq:lin_tf}
+\end{equation}
+Combining, $Y(s)/\tau_x(s)=-g/(J_{xx}s^4)$: lateral position is a \emph{fourth-order integrator} of torque.
+No single PID loop can robustly stabilise four integrators in series; the cascade of \cref{ch:cascade} breaks the chain into two double integrators, each with a modest bandwidth ratio between the inner and outer loop.
+
+\begin{pocbox}{dynamics}
+\texttt{dynamics.py} implements \cref{eq:fullmodel} as a function \texttt{f(x, T, tau, params)} returning $\dot{\vect x}$. It is the \emph{only} place where the nonlinear model lives. Controllers never see it; they see only sensor outputs. The linearised model \cref{eq:lin_tf} is used offline to compute the margins and bandwidths predicted in \cref{ch:tuning} and compare them with the full simulation.
+\end{pocbox}

@@ -1,0 +1,141 @@
+\chapter{Simulation design}
+\label{ch:sim}
+
+The previous chapters define the mathematics. This chapter defines how the PoC turns it into a program: the module structure, the numerical integration scheme and why it is adequate, the multi-rate scheduling of sensors and controllers, and how each module is verified.
+
+\section{Architecture}
+
+\begin{table}[ht]
+\centering
+\caption{PoC modules and their interfaces. Dataclasses carry state; functions are pure where possible, so any module can be unit-tested in isolation and later re-implemented in another language.}
+\label{tab:modules}
+\begin{tabular}{@{}lp{0.25\textwidth}p{0.47\textwidth}@{}}
+\toprule
+\textbf{Module} & \textbf{Inputs $\to$ outputs} & \textbf{Content (chapter)} \\
+\midrule
+\texttt{params.py} & config file $\to$ \texttt{Params} & vehicle (\cref{tab:vehicle}), gains (\cref{tab:gains}), rates, noise \\
+\texttt{attitude.py} & --- & quaternion algebra, conversions (\ref{ch:frames}) \\
+\texttt{dynamics.py} & $(\vect x,T,\vect\tau)\to\dot{\vect x}$ & rigid-body model \cref{eq:fullmodel} (\ref{ch:dynamics}) \\
+\texttt{motor.py} & $(\vect\omega_{\mathrm{cmd}},\vect\omega)\to\vect\omega^+$ & lag, saturation, thrust map (\ref{ch:actuators}) \\
+\texttt{mixer.py} & $(T,\vect\tau)\to\vect\omega_{\mathrm{cmd}}$ & inverse mixer, desaturation (\ref{ch:allocation}) \\
+\texttt{sensors.py} & true state $\to$ $(\vect\omega_m,\vect f_m,\ldots)$ & noise, bias, latency (\ref{ch:estimation}) \\
+\texttt{estimator.py} & sensors $\to\hat{\vect x}$ & \texttt{Perfect}, \texttt{Mahony}, Kalman (\ref{ch:estimation}) \\
+\texttt{controllers.py} & $(\hat{\vect x},\text{refs})\to(T,\vect\tau)$ & PID class, rate, attitude, position (\ref{ch:control}, \ref{ch:cascade}) \\
+\texttt{sim.py} & everything $\to$ log & scheduler, integration, logging \\
+\texttt{analysis.py} & linear model, gains $\to$ margins & Bode, step predictions (\ref{ch:control}, \ref{ch:tuning}) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The one design rule that matters: \emph{the controller module sees only $\hat{\vect x}$ and the references}. It never reads the true state, which prevents accidentally cheating, and it makes the controller portable. The \texttt{Perfect} estimator is a deliberate, named exception used to debug a loop before adding estimation error.
+
+\section{Time stepping}
+
+\subsection{The scheduler}
+
+All loop rates are integer multiples of one base tick, so that the schedule is deterministic and free of floating-point timing issues. The reference configuration is:
+\begin{center}
+\begin{tabular}{@{}lcc@{}}
+\toprule
+Task & Period & Ticks (base $\Delta t=\SI{0.5}{ms}$) \\
+\midrule
+Physics integration & \SI{0.5}{ms} & 1 \\
+IMU sampling, rate loop, mixer & \SI{1}{ms} & 2 \\
+Attitude loop & \SI{2}{ms} & 4 \\
+Velocity, position, altitude loops; position sensor & \SI{10}{ms} & 20 \\
+\bottomrule
+\end{tabular}
+\end{center}
+Controller outputs are held constant between updates (a zero-order hold), exactly as on a microcontroller.
+
+\subsection{Numerical integration}
+
+The plant is the ODE $\dot{\vect x}=f(\vect x,\vect u)$ with $\vect u$ constant over a step. Consider the test equation $\dot y=\lambda y$, exact solution $e^{\lambda h}$ per step of size $h$; every method multiplies $y$ by an \emph{amplification factor} $R(z)$ with $z=\lambda h$.
+
+\paragraph{Explicit Euler.} $y_{k+1}=y_k+hf(y_k)$ so $R(z)=1+z$. By Taylor expansion, $y(t+h)=y+hy'+\tfrac12h^2y''+\cdots$, so the local error is $O(h^2)$ and the global error $O(h)$. Stability for a decaying mode ($\lambda<0$) requires $|1+z|<1$, i.e.\ $h<2/|\lambda|$. For the motor lag, $\lambda=-1/\tau_m$, so $h<2\tau_m=\SI{40}{ms}$. For an \emph{oscillatory} mode $\lambda=j\omega$, $|1+j\omega h|=\sqrt{1+\omega^2h^2}>1$ for every $h$: Euler \emph{adds energy} to rotations and oscillations, so a spinning body speeds up and an orbiting body spirals outward. This is the reason not to use Euler for rotational dynamics.
+
+\paragraph{Fourth-order Runge--Kutta (RK4).} With stage slopes
+\begin{equation}
+\begin{aligned}
+\vect k_1&=f(\vect x_k),& \vect k_2&=f\bigl(\vect x_k+\tfrac h2\vect k_1\bigr),\\
+\vect k_3&=f\bigl(\vect x_k+\tfrac h2\vect k_2\bigr),& \vect k_4&=f(\vect x_k+h\vect k_3),
+\end{aligned}\qquad
+\vect x_{k+1}=\vect x_k+\tfrac h6\bigl(\vect k_1+2\vect k_2+2\vect k_3+\vect k_4\bigr),
+\label{eq:rk4}
+\end{equation}
+applying the scheme to the test equation gives
+\begin{equation}
+R(z)=1+z+\frac{z^2}{2}+\frac{z^3}{6}+\frac{z^4}{24},
+\end{equation}
+which matches the Taylor series of $e^z$ up to the fourth power. The local error is therefore $O(h^5)$ and the global error $O(h^4)$.
+
+\Cref{fig:integrators} confirms the orders on a harmonic oscillator, a stand-in for an oscillatory attitude mode: the observed slopes are $1.1$ (explicit Euler), $1.04$ (semi-implicit Euler) and $4.0$ (RK4). At $h=\SI{0.5}{ms}$ and the quadcopter's fastest mode (the motor, $\lambda=-50$) RK4's local error is about $|z|^5/120\approx10^{-10}$ per step ($z=\lambda h=-0.025$): numerical error is far below sensor noise, so it need not be considered further.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.62\textwidth]{figs/fig_integrators.pdf}
+\caption{Global error versus step size for a harmonic oscillator integrated to $t=10$\,s. Explicit and semi-implicit Euler converge linearly; RK4 converges with slope 4 (dotted lines show reference slopes).}
+\label{fig:integrators}
+\end{figure}
+
+\paragraph{Quaternion handling.} RK4 does not preserve $\lVert\vect q\rVert=1$ exactly, so $\vect q$ is renormalised after each step. As an alternative, the attitude can be advanced \emph{exactly} for constant $\vect\omega$ by \cref{eq:qexp} while the remaining states use RK4; the PoC offers both, and their difference is part of the verification suite.
+
+\subsection{Delays and noise}
+
+Latency is implemented as a ring buffer of depth $\lceil T_d/\Delta t\rceil$ between the sensors and the estimator, and between the mixer and the motors. Sensor noise is drawn from a seeded generator with standard deviation $\sigma_d=\sigma_c/\sqrt{\Delta t}$ (\cref{eq:noisedisc}) and the bias random walk of \cref{eq:gyro}. Seeding the generator makes every run reproducible, which is essential when comparing tunings.
+
+\section{Main loop}
+
+\begin{lstlisting}[caption={Skeleton of the simulation loop (language: Python).},label={lst:loop}]
+def run(params, scenario, t_end):
+    dt = params.dt                        # 0.5 ms base tick
+    x = initial_state(scenario)           # p, v, q, omega, rotor speeds
+    ctrl, est, sens = make_modules(params)
+    T_cmd, tau_cmd, w_cmd = hover_thrust(params), zeros(3), None
+    for k in range(int(t_end / dt)):
+        t = k * dt
+        if k % params.n_imu == 0:                       # 1 kHz
+            meas = sens.sample(x, t)                    # noise, bias, latency
+            xhat = est.update(meas, params.dt_imu)
+            T_cmd, tau_cmd = ctrl.rate_and_attitude(xhat, t)
+            w_cmd = mixer(T_cmd, tau_cmd, params)       # with desaturation
+            ctrl.notify_saturation(w_cmd.saturated)     # anti-windup
+        if k % params.n_pos == 0:                       # 100 Hz
+            ctrl.position_loops(xhat, scenario.ref(t))
+        x = rk4_step(x, w_cmd.omega, dt, params)        # motors + body
+        x.q /= norm(x.q)                                # renormalise
+        log.append(t, x, xhat, T_cmd, tau_cmd, w_cmd)
+    return log
+\end{lstlisting}
+
+The loop also shows the structure of the later port: \texttt{ctrl}, \texttt{mixer} and \texttt{est} are the pieces that move to C++ or Rust; \texttt{rk4\_step} and \texttt{sens} stay in the simulator and become hardware in the real vehicle.
+
+\section{Verification suite}
+
+Each module is checked against an \emph{analytic} result, so that a failing test points to a specific error in code or derivation.
+
+\begin{table}[ht]
+\centering
+\caption{Analytic checks for the simulator. Tolerances are for RK4 at $\Delta t=\SI{0.5}{ms}$.}
+\label{tab:tests}
+\begin{tabular}{@{}p{0.30\textwidth}p{0.40\textwidth}p{0.18\textwidth}@{}}
+\toprule
+\textbf{Test} & \textbf{Expected result} & \textbf{Tolerance} \\
+\midrule
+Free fall (zero thrust) & $z(t)=z_0-\tfrac12gt^2$ & $10^{-9}$ m \\
+Hover ($T=mg$, $\vect\tau=\vect 0$) & state constant over 10 s & $10^{-9}$ \\
+Torque-free tumbling & $E_r$ and $\lVert\inertia\vect\omega\rVert$ constant (\cref{sec:conserved}); $\lVert\vect q\rVert=1$ & $10^{-9}$ relative \\
+Constant torque, small angle & $\omega=\tau t/J$, $\theta=\tau t^2/(2J)$ & $10^{-4}$ relative \\
+Motor step response & $\omega(\tau_m)=0.632\,\omega_{\mathrm{cmd}}$ (\cref{eq:motorlag}) & $10^{-3}$ \\
+Mixer round trip & $\vect M\,\mathrm{mix}(T,\vect\tau)=(T,\vect\tau)$ for feasible commands & machine precision \\
+Attitude conversions & $\vect R(\vect q(\vect R))=\vect R$; Euler $\leftrightarrow\vect q\leftrightarrow\vect R$ round trips & $10^{-12}$ \\
+Linearisation & full simulation vs \cref{eq:lin_tf} for $<5^\circ$ steps & $2\%$ \\
+Estimator bias offset & complementary filter offset $=b\tau$ (\cref{eq:cfbias}) & $5\%$ \\
+Closed-loop step & measured overshoot and settling vs \cref{eq:overshoot} and \cref{tab:gains} predictions & $10\%$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Data and reproducibility}
+
+Each run writes one archive containing the configuration, the random seed, the git revision, and time series for true state, estimated state, commands and saturation flags. Plots are generated from the archive only, never from live objects, so any figure in a future report can be regenerated exactly.
