@@ -1,0 +1,76 @@
+# Reference vehicle and simulation parameters for Quadcopter PoC.
+# Single source of truth for all modules; SI units everywhere unless suffixed.
+# Matches docs/theory/chapters/ch01_intro.tex (tab:vehicle),
+# ch09_tuning.tex (tab:gains), ch11_simulation.tex, and ch07_control.tex.
+
+vehicle:
+  gravity: 9.81                      # m/s^2 (world z-up; gravity = -g * e3)
+  mass: 0.50                         # kg
+  arm_length: 0.125                  # m (ell; motor offset a = ell / sqrt(2))
+  inertia: [3.0e-3, 3.0e-3, 5.5e-3]  # [Jxx, Jyy, Jzz] kg*m^2
+  k_t: 3.0e-7                        # N*s^2/rad^2 (T = k_t * omega^2)
+  k_q: 4.8e-9                        # N*m*s^2/rad^2 (Q = k_q * omega^2)
+  tau_m: 0.020                       # s (first-order motor lag, eq:motorlag)
+  omega_min: 0.0                     # rad/s
+  omega_max: 3000.0                  # rad/s
+  drag_coeff: 0.0                    # N*s/m (optional linear body drag)
+  rotor_inertia: 0.0                 # kg*m^2 (optional rotor inertia torque J_r)
+
+gains:
+  rate:
+    kp: [0.080, 0.080, 0.148]        # N*m*s/rad (eq:Kw, PM = 60 deg)
+    ki: [0.20, 0.20, 0.0]            # N*m/rad (T_i = 10 / omega_c)
+    kd: [0.0, 0.0, 0.0]              # N*m*s^2/rad (enabled in M4)
+    d_cutoff_hz: 80.0                # Hz (first-order D filter, eq:dfilter)
+    kb: [20.0, 20.0, 20.0]           # s^-1 (back-calc anti-windup, eq:backcalc)
+  attitude:
+    kp: [8.0, 8.0, 3.0]              # s^-1 (eq:cascade_rule, eq:attq)
+  velocity:
+    kp: [2.0, 2.0, 4.0]              # s^-1
+    ki: [0.5, 0.5, 2.0]              # s^-2
+  position:
+    kp: [0.5, 0.5, 1.0]              # s^-1
+
+rates:
+  dt: 0.0005                         # s (0.5 ms base physics tick, RK4)
+  imu_ticks: 2                       # 1 ms (1 kHz): IMU, rate loop, mixer
+  attitude_ticks: 4                  # 2 ms (500 Hz): attitude loop
+  position_ticks: 20                 # 10 ms (100 Hz): velocity/position/altitude
+  latency_s: 0.003                   # s (3 ms end-to-end loop delay T_d)
+
+sensors:
+  gyro_noise_density: 0.00610865     # rad/s/sqrt(Hz) (~0.35 deg/s/sqrt(Hz))
+  gyro_bias_init: [0.0, 0.0, 0.0]    # rad/s
+  gyro_bias_walk: 0.00087266         # rad/s^2/sqrt(Hz) (~0.05 deg/s/sqrt(s))
+  accel_noise_density: 0.05          # m/s^2/sqrt(Hz)
+  accel_bias_init: [0.0, 0.0, 0.0]   # m/s^2
+  pos_noise_std: 0.01                # m
+  vel_noise_std: 0.02                # m/s
+
+# Milestone M0 single-axis benchmark configurations (ch07_control.tex)
+one_axis:
+  inertia: 1.0                       # kg*m^2 (unit inertia)
+  damping: 0.5                       # s^-1 (b in eq:plant)
+  dt: 0.001                          # s (1 ms step)
+  pid_terms:
+    t_end: 4.0                       # s
+    step_time: 0.2                   # s
+    step_deg: 10.0                   # deg (converted to rad on load)
+    disturbance_time: 2.0            # s
+    disturbance_deg_s2: -25.0        # deg/s^2 (converted to rad/s^2 on load)
+    kp: 60.0
+    ki: 30.0
+    kd: 8.0
+  windup:
+    t_end: 6.0                       # s
+    step_deg: 60.0                   # deg (converted to rad on load)
+    kp: 40.0
+    ki: 60.0
+    kd: 6.0
+    u_max_deg_s2: 40.0               # deg/s^2 (converted to rad/s^2 on load)
+    kb: 20.0                         # s^-1 (T_t = 50 ms)
+  bode:
+    kw: 0.0799                       # N*m*s/rad (fig_bode.pdf)
+    w_min: 1.0                       # rad/s
+    w_max: 1000.0                    # rad/s
+    n_points: 800
