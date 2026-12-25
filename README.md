@@ -18,6 +18,7 @@ Run tests and lint checks:
 
 ```bash
 pytest -v
+pytest --cov=quadpoc --cov-report=term-missing
 ruff check src tests
 ruff format --check src tests
 ```
