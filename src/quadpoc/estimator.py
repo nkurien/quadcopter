@@ -1,20 +1,51 @@
-"""State estimation interfaces and the Perfect debugging estimator.
+"""State estimation interfaces and attitude/position estimators.
 
 Design rule (CLAUDE.md, ch11_simulation.tex):
 The controller sees only ``StateEstimate`` and references, never the true
 ``RigidBodyState``. ``PerfectEstimator`` is a named, deliberate exception
-used to isolate controller behavior before adding sensor noise and bias (M3).
+used to isolate controller behavior before adding sensor noise and bias.
+
+References:
+- Accelerometer tilt angle: ch06_estimation.tex (eq:accangle)
+- Complementary filter & steady-state bias offset: ch06_estimation.tex (eq:cfdiscrete, eq:cfbias)
+- Mahony nonlinear observer on SO(3): ch06_estimation.tex (eq:mahony)
+- Linear Kalman filter & two-state angle+bias filter: ch06_estimation.tex (eq:kfpred, eq:kfupd)
+- Position/velocity Kalman filter: ch06_estimation.tex
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from typing import Protocol
 
 import numpy as np
 
-from quadpoc.attitude import quat_normalize
+from quadpoc.attitude import (
+    euler_to_quat,
+    quat_exp,
+    quat_mul,
+    quat_normalize,
+    quat_to_euler,
+    quat_to_R,
+)
 from quadpoc.dynamics import RigidBodyState
+from quadpoc.params import Params
+from quadpoc.sensors import SensorMeasurement
+
+_E3 = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+
+
+def _wrap_angle(angle: float) -> float:
+    return math.atan2(math.sin(angle), math.cos(angle))
+
+
+def accel_tilt_angles(accel: np.ndarray) -> tuple[float, float]:
+    """Compute roll (phi) and pitch (theta) from specific force (eq:accangle)."""
+    fx, fy, fz = float(accel[0]), float(accel[1]), float(accel[2])
+    phi = math.atan2(fy, fz)
+    theta = math.atan2(-fx, math.hypot(fy, fz))
+    return phi, theta
 
 
 @dataclass(frozen=True)
@@ -61,3 +92,452 @@ class PerfectEstimator:
         _ = dt
         self._estimate = self._from_true_state(meas)
         return self._estimate
+
+
+class ComplementaryFilter1D:
+    """Single-axis discrete complementary filter (eq:cfdiscrete, eq:cfbias)."""
+
+    def __init__(self, tau: float, *, angle0: float = 0.0) -> None:
+        if tau <= 0.0:
+            raise ValueError(f"tau must be positive, got {tau}")
+        self.tau = float(tau)
+        self.angle = float(angle0)
+
+    def reset(self, angle0: float = 0.0) -> None:
+        self.angle = float(angle0)
+
+    def update(self, gyro_rate: float, accel_angle: float, dt: float) -> float:
+        """Fuse gyro rate and accelerometer angle over step dt (eq:cfdiscrete)."""
+        if dt <= 0.0:
+            raise ValueError(f"dt must be positive, got {dt}")
+        alpha = self.tau / (self.tau + dt)
+        self.angle = alpha * (self.angle + gyro_rate * dt) + (1.0 - alpha) * accel_angle
+        return self.angle
+
+
+class KalmanAttitudeFilter1D:
+    """Two-state linear Kalman filter estimating (angle, gyro_bias) (eq:kfpred, eq:kfupd)."""
+
+    def __init__(
+        self,
+        *,
+        sigma_gyro: float,
+        sigma_bias_walk: float,
+        sigma_accel_angle: float,
+        angle0: float = 0.0,
+        bias0: float = 0.0,
+        p0_angle: float = 1.0,
+        p0_bias: float = 1.0,
+    ) -> None:
+        self.sigma_gyro = float(sigma_gyro)
+        self.sigma_bias_walk = float(sigma_bias_walk)
+        self.r_meas = float(sigma_accel_angle) ** 2
+        self._p0 = np.diag([float(p0_angle), float(p0_bias)])
+        self.x = np.array([float(angle0), float(bias0)], dtype=np.float64)
+        self.P = self._p0.copy()
+
+    @property
+    def angle(self) -> float:
+        return float(self.x[0])
+
+    @property
+    def bias(self) -> float:
+        return float(self.x[1])
+
+    def reset(self, angle0: float = 0.0, bias0: float = 0.0) -> None:
+        self.x = np.array([float(angle0), float(bias0)], dtype=np.float64)
+        self.P = self._p0.copy()
+
+    def update(self, gyro_rate: float, accel_angle: float, dt: float) -> tuple[float, float]:
+        """Predict with gyro input and update with accel tilt angle (eq:kfpred, eq:kfupd)."""
+        if dt <= 0.0:
+            raise ValueError(f"dt must be positive, got {dt}")
+        F = np.array([[1.0, -dt], [0.0, 1.0]], dtype=np.float64)
+        B = np.array([dt, 0.0], dtype=np.float64)
+        Q = np.diag([(self.sigma_gyro**2) * dt, (self.sigma_bias_walk**2) * dt])
+
+        # Predict (eq:kfpred)
+        x_pred = F @ self.x + B * float(gyro_rate)
+        P_pred = F @ self.P @ F.T + Q
+
+        # Update with H = [1, 0] (eq:kfupd)
+        innov = float(accel_angle) - float(x_pred[0])
+        s_val = float(P_pred[0, 0]) + self.r_meas
+        K = P_pred[:, 0] / s_val
+        self.x = x_pred + K * innov
+        eye_kh = np.eye(2, dtype=np.float64) - np.outer(K, np.array([1.0, 0.0]))
+        self.P = eye_kh @ P_pred
+        return self.angle, self.bias
+
+
+class PositionVelocityKF:
+    """Three-axis decoupled linear Kalman filter on (p, v) driven by world-frame accel."""
+
+    def __init__(
+        self,
+        *,
+        accel_std: float,
+        pos_std: float,
+        vel_std: float,
+    ) -> None:
+        self.accel_var = float(accel_std) ** 2
+        self.r_pos = float(pos_std) ** 2
+        self.r_vel = float(vel_std) ** 2
+        self.p = np.zeros(3, dtype=np.float64)
+        self.v = np.zeros(3, dtype=np.float64)
+        self.P = np.repeat(np.diag([0.1, 0.1])[None, :, :], 3, axis=0)
+
+    def reset(
+        self,
+        p0: np.ndarray | None = None,
+        v0: np.ndarray | None = None,
+    ) -> None:
+        self.p = (
+            np.zeros(3, dtype=np.float64) if p0 is None else np.asarray(p0, dtype=np.float64).copy()
+        )
+        self.v = (
+            np.zeros(3, dtype=np.float64) if v0 is None else np.asarray(v0, dtype=np.float64).copy()
+        )
+        self.P = np.repeat(np.diag([0.1, 0.1])[None, :, :], 3, axis=0)
+
+    def predict(self, a_world: np.ndarray, dt: float) -> None:
+        """Propagate (p, v) using estimated world-frame linear acceleration (eq:kfpred)."""
+        F = np.array([[1.0, dt], [0.0, 1.0]], dtype=np.float64)
+        g_vec = np.array([0.5 * dt * dt, dt], dtype=np.float64)
+        Q = self.accel_var * np.outer(g_vec, g_vec)
+        a = np.asarray(a_world, dtype=np.float64)
+
+        self.p = self.p + self.v * dt + 0.5 * a * (dt * dt)
+        self.v = self.v + a * dt
+        for i in range(3):
+            self.P[i] = F @ self.P[i] @ F.T + Q
+
+    def update_position(self, pos_meas: np.ndarray) -> None:
+        """Fuse world-frame position measurement H = [1, 0] (eq:kfupd)."""
+        z = np.asarray(pos_meas, dtype=np.float64)
+        for i in range(3):
+            P_i = self.P[i]
+            s_val = float(P_i[0, 0]) + self.r_pos
+            k0 = float(P_i[0, 0]) / s_val
+            k1 = float(P_i[1, 0]) / s_val
+            innov = float(z[i]) - float(self.p[i])
+            self.p[i] += k0 * innov
+            self.v[i] += k1 * innov
+            eye_kh = np.array([[1.0 - k0, 0.0], [-k1, 1.0]], dtype=np.float64)
+            self.P[i] = eye_kh @ P_i
+
+    def update_velocity(self, vel_meas: np.ndarray) -> None:
+        """Fuse world-frame velocity measurement H = [0, 1] (eq:kfupd)."""
+        z = np.asarray(vel_meas, dtype=np.float64)
+        for i in range(3):
+            P_i = self.P[i]
+            s_val = float(P_i[1, 1]) + self.r_vel
+            k0 = float(P_i[0, 1]) / s_val
+            k1 = float(P_i[1, 1]) / s_val
+            innov = float(z[i]) - float(self.v[i])
+            self.p[i] += k0 * innov
+            self.v[i] += k1 * innov
+            eye_kh = np.array([[1.0, -k0], [0.0, 1.0 - k1]], dtype=np.float64)
+            self.P[i] = eye_kh @ P_i
+
+
+class KinematicAccelTracker:
+    """Three-axis kinematic (p, v, a) Kalman tracker from external position measurements.
+
+    Estimates world-frame manoeuvre acceleration independently of attitude so
+    drag-free quadcopter attitude estimators can separate thrust-induced
+    acceleration from gravity (ch06_estimation.tex, ch12_validation.tex).
+    """
+
+    def __init__(self, *, pos_std: float, jerk_std: float) -> None:
+        self.r_pos = float(pos_std) ** 2
+        self.jerk_var = float(jerk_std) ** 2
+        self.x = np.zeros((3, 3), dtype=np.float64)
+        self.P = np.repeat(np.diag([0.01, 0.1, 1.0])[None, :, :], 3, axis=0)
+        self._last_t: float | None = None
+
+    @property
+    def accel(self) -> np.ndarray:
+        """Current world-frame manoeuvre acceleration estimate (m/s^2)."""
+        return self.x[:, 2].copy()
+
+    def reset(self, p0: np.ndarray | None = None, v0: np.ndarray | None = None) -> None:
+        self.x = np.zeros((3, 3), dtype=np.float64)
+        if p0 is not None:
+            self.x[:, 0] = np.asarray(p0, dtype=np.float64)
+        if v0 is not None:
+            self.x[:, 1] = np.asarray(v0, dtype=np.float64)
+        self.P = np.repeat(np.diag([0.01, 0.1, 1.0])[None, :, :], 3, axis=0)
+        self._last_t = None
+
+    def update(self, pos_meas: np.ndarray, t: float, default_dt: float) -> np.ndarray:
+        """Update kinematic state with a new world-frame position sample."""
+        dt = default_dt if self._last_t is None or t <= self._last_t else (t - self._last_t)
+        self._last_t = float(t)
+        F = np.array(
+            [
+                [1.0, dt, 0.5 * dt * dt],
+                [0.0, 1.0, dt],
+                [0.0, 0.0, 1.0],
+            ],
+            dtype=np.float64,
+        )
+        Q = np.diag([1e-6, 1e-4, self.jerk_var * dt])
+        z = np.asarray(pos_meas, dtype=np.float64)
+
+        for i in range(3):
+            xp = F @ self.x[i]
+            Pp = F @ self.P[i] @ F.T + Q
+            s_val = float(Pp[0, 0]) + self.r_pos
+            K = Pp[:, 0] / s_val
+            self.x[i] = xp + K * (float(z[i]) - float(xp[0]))
+            eye_kh = np.eye(3, dtype=np.float64) - np.outer(K, np.array([1.0, 0.0, 0.0]))
+            self.P[i] = eye_kh @ Pp
+        return self.accel
+
+
+class ComplementaryEstimator:
+    """3-D complementary attitude estimator + translational KF (ch06_estimation.tex)."""
+
+    def __init__(self, params: Params, *, tau: float | None = None) -> None:
+        self.params = params
+        t_const = params.estimator.complementary_tau if tau is None else float(tau)
+        self.roll_filter = ComplementaryFilter1D(t_const)
+        self.pitch_filter = ComplementaryFilter1D(t_const)
+        self.yaw = 0.0
+        self.pos_kf = PositionVelocityKF(
+            accel_std=params.estimator.pos_kf_accel_std,
+            pos_std=params.sensors.pos_noise_std,
+            vel_std=params.sensors.vel_noise_std,
+        )
+
+    def reset(self, initial_state: RigidBodyState | None = None) -> None:
+        if initial_state is None:
+            self.roll_filter.reset(0.0)
+            self.pitch_filter.reset(0.0)
+            self.yaw = 0.0
+            self.pos_kf.reset()
+        else:
+            phi, theta, psi = quat_to_euler(initial_state.q)
+            self.roll_filter.reset(float(phi))
+            self.pitch_filter.reset(float(theta))
+            self.yaw = float(psi)
+            self.pos_kf.reset(initial_state.p, initial_state.v)
+
+    def update(self, meas: SensorMeasurement, dt: float) -> StateEstimate:
+        phi_acc, theta_acc = accel_tilt_angles(meas.accel)
+        phi = self.roll_filter.update(float(meas.gyro[0]), phi_acc, dt)
+        theta = self.pitch_filter.update(float(meas.gyro[1]), theta_acc, dt)
+        if meas.yaw is not None:
+            self.yaw = float(meas.yaw)
+        else:
+            self.yaw = _wrap_angle(self.yaw + float(meas.gyro[2]) * dt)
+
+        q_hat = euler_to_quat(phi, theta, self.yaw)
+        a_world = quat_to_R(q_hat) @ meas.accel - self.params.vehicle.gravity * _E3
+        self.pos_kf.predict(a_world, dt)
+        if meas.pos is not None:
+            self.pos_kf.update_position(meas.pos)
+        if meas.vel is not None:
+            self.pos_kf.update_velocity(meas.vel)
+
+        return StateEstimate(
+            p=self.pos_kf.p.copy(),
+            v=self.pos_kf.v.copy(),
+            q=q_hat,
+            omega=meas.gyro.copy(),
+        )
+
+
+class MahonyEstimator:
+    """Nonlinear Mahony observer on SO(3) with gyro-bias estimation (eq:mahony)."""
+
+    def __init__(
+        self,
+        params: Params,
+        *,
+        kp: float | None = None,
+        ki: float | None = None,
+        yaw_kp: float | None = None,
+        accel_gate: float | None = None,
+        use_pos_aiding: bool = True,
+    ) -> None:
+        self.params = params
+        ep = params.estimator
+        self.kp = ep.mahony_kp if kp is None else float(kp)
+        self.ki = ep.mahony_ki if ki is None else float(ki)
+        self.yaw_kp = ep.mahony_yaw_kp if yaw_kp is None else float(yaw_kp)
+        self.accel_gate = ep.mahony_accel_gate if accel_gate is None else float(accel_gate)
+        self.use_pos_aiding = use_pos_aiding
+        self.q = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64)
+        self.bias = np.zeros(3, dtype=np.float64)
+        self.accel_tracker = KinematicAccelTracker(
+            pos_std=params.sensors.pos_noise_std,
+            jerk_std=ep.pos_aiding_jerk_std,
+        )
+        self.pos_kf = PositionVelocityKF(
+            accel_std=ep.pos_kf_accel_std,
+            pos_std=params.sensors.pos_noise_std,
+            vel_std=params.sensors.vel_noise_std,
+        )
+
+    def reset(self, initial_state: RigidBodyState | None = None) -> None:
+        self.bias = np.zeros(3, dtype=np.float64)
+        if initial_state is None:
+            self.q = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64)
+            self.accel_tracker.reset()
+            self.pos_kf.reset()
+        else:
+            self.q = quat_normalize(initial_state.q.copy())
+            self.accel_tracker.reset(initial_state.p, initial_state.v)
+            self.pos_kf.reset(initial_state.p, initial_state.v)
+
+    def update(self, meas: SensorMeasurement, dt: float) -> StateEstimate:
+        """Advance Mahony attitude + bias estimate and translational KF (eq:mahony)."""
+        g = self.params.vehicle.gravity
+        R_hat = quat_to_R(self.q)
+
+        if self.use_pos_aiding and meas.pos is not None:
+            self.accel_tracker.update(meas.pos, meas.t, self.params.rates.dt_position)
+        a_ext = self.accel_tracker.accel if self.use_pos_aiding else np.zeros(3, dtype=np.float64)
+
+        # Specific-force alignment e = v_m x v_hat; reduces to eq:mahony when a_ext == 0
+        f_ref_world = a_ext + g * _E3
+        f_ref_norm = float(np.linalg.norm(f_ref_world))
+        f_norm = float(np.linalg.norm(meas.accel))
+        err = np.zeros(3, dtype=np.float64)
+        gain_scale = 0.0
+        if f_norm > 1e-6 and f_ref_norm > 1e-6:
+            rel_dev = abs(f_norm - f_ref_norm) / f_ref_norm
+            if self.accel_gate <= 0.0 or rel_dev <= self.accel_gate:
+                gain_scale = 1.0
+            else:
+                gain_scale = self.accel_gate / rel_dev
+            v_m = meas.accel / f_norm
+            v_hat = (R_hat.T @ f_ref_world) / f_ref_norm
+            err = np.cross(v_m, v_hat)
+
+        # Optional external yaw error projected into body frame (orthogonal to gravity error)
+        yaw_err_body = np.zeros(3, dtype=np.float64)
+        if meas.yaw is not None and self.yaw_kp > 0.0:
+            psi_hat = float(quat_to_euler(self.q)[2])
+            yaw_err = _wrap_angle(float(meas.yaw) - psi_hat)
+            yaw_err_body = R_hat.T @ np.array([0.0, 0.0, yaw_err], dtype=np.float64)
+
+        # Bias integration and exact quaternion exponential step (eq:mahony, eq:qexp)
+        err_for_bias = gain_scale * err + (yaw_err_body if meas.yaw is not None else 0.0)
+        self.bias = self.bias - self.ki * err_for_bias * dt
+        omega_hat = meas.gyro - self.bias
+        omega_corr = omega_hat + (self.kp * gain_scale) * err + self.yaw_kp * yaw_err_body
+        self.q = quat_normalize(quat_mul(self.q, quat_exp(omega_corr * dt)))
+
+        a_world = quat_to_R(self.q) @ meas.accel - g * _E3
+        self.pos_kf.predict(a_world, dt)
+        if meas.pos is not None:
+            self.pos_kf.update_position(meas.pos)
+        if meas.vel is not None:
+            self.pos_kf.update_velocity(meas.vel)
+
+        return StateEstimate(
+            p=self.pos_kf.p.copy(),
+            v=self.pos_kf.v.copy(),
+            q=self.q.copy(),
+            omega=omega_hat,
+        )
+
+
+class ComplementaryKFEstimator:
+    """Two-state (angle, gyro bias) Kalman filter per tilt axis + translational KF."""
+
+    def __init__(
+        self,
+        params: Params,
+        *,
+        sigma_accel_angle: float | None = None,
+        use_pos_aiding: bool = True,
+    ) -> None:
+        self.params = params
+        sp = params.sensors
+        ep = params.estimator
+        self.use_pos_aiding = use_pos_aiding
+        sig_acc = ep.kf_accel_angle_std if sigma_accel_angle is None else float(sigma_accel_angle)
+        # Keep non-zero floor for Q so KF stays responsive even when noise is zeroed in unit tests
+        sig_g = max(sp.gyro_noise_density, 1e-4)
+        sig_b = max(sp.gyro_bias_walk, 1e-4)
+        self.roll_kf = KalmanAttitudeFilter1D(
+            sigma_gyro=sig_g,
+            sigma_bias_walk=sig_b,
+            sigma_accel_angle=sig_acc,
+            p0_angle=0.05,
+            p0_bias=0.01,
+        )
+        self.pitch_kf = KalmanAttitudeFilter1D(
+            sigma_gyro=sig_g,
+            sigma_bias_walk=sig_b,
+            sigma_accel_angle=sig_acc,
+            p0_angle=0.05,
+            p0_bias=0.01,
+        )
+        self.yaw = 0.0
+        self.accel_tracker = KinematicAccelTracker(
+            pos_std=sp.pos_noise_std,
+            jerk_std=ep.pos_aiding_jerk_std,
+        )
+        self.pos_kf = PositionVelocityKF(
+            accel_std=ep.pos_kf_accel_std,
+            pos_std=sp.pos_noise_std,
+            vel_std=sp.vel_noise_std,
+        )
+
+    @property
+    def bias(self) -> np.ndarray:
+        """Estimated body gyro bias [b_x, b_y, 0] (rad/s)."""
+        return np.array([self.roll_kf.bias, self.pitch_kf.bias, 0.0], dtype=np.float64)
+
+    def reset(self, initial_state: RigidBodyState | None = None) -> None:
+        if initial_state is None:
+            self.roll_kf.reset(0.0, 0.0)
+            self.pitch_kf.reset(0.0, 0.0)
+            self.yaw = 0.0
+            self.accel_tracker.reset()
+            self.pos_kf.reset()
+        else:
+            phi, theta, psi = quat_to_euler(initial_state.q)
+            self.roll_kf.reset(float(phi), 0.0)
+            self.pitch_kf.reset(float(theta), 0.0)
+            self.yaw = float(psi)
+            self.accel_tracker.reset(initial_state.p, initial_state.v)
+            self.pos_kf.reset(initial_state.p, initial_state.v)
+
+    def update(self, meas: SensorMeasurement, dt: float) -> StateEstimate:
+        if self.use_pos_aiding and meas.pos is not None:
+            self.accel_tracker.update(meas.pos, meas.t, self.params.rates.dt_position)
+        q_prev = euler_to_quat(self.roll_kf.angle, self.pitch_kf.angle, self.yaw)
+        a_ext = self.accel_tracker.accel if self.use_pos_aiding else np.zeros(3, dtype=np.float64)
+        f_grav = meas.accel - quat_to_R(q_prev).T @ a_ext
+        phi_acc, theta_acc = accel_tilt_angles(f_grav)
+        phi, b_x = self.roll_kf.update(float(meas.gyro[0]), phi_acc, dt)
+        theta, b_y = self.pitch_kf.update(float(meas.gyro[1]), theta_acc, dt)
+        if meas.yaw is not None:
+            self.yaw = float(meas.yaw)
+        else:
+            self.yaw = _wrap_angle(self.yaw + float(meas.gyro[2]) * dt)
+
+        q_hat = euler_to_quat(phi, theta, self.yaw)
+        omega_hat = np.array(
+            [float(meas.gyro[0]) - b_x, float(meas.gyro[1]) - b_y, float(meas.gyro[2])],
+            dtype=np.float64,
+        )
+        a_world = quat_to_R(q_hat) @ meas.accel - self.params.vehicle.gravity * _E3
+        self.pos_kf.predict(a_world, dt)
+        if meas.pos is not None:
+            self.pos_kf.update_position(meas.pos)
+        if meas.vel is not None:
+            self.pos_kf.update_velocity(meas.vel)
+
+        return StateEstimate(
+            p=self.pos_kf.p.copy(),
+            v=self.pos_kf.v.copy(),
+            q=q_hat,
+            omega=omega_hat,
+        )
