@@ -119,3 +119,15 @@ class TestPIDFeedforwardAndAntiWindup:
 
         # Assert
         assert pid.state.integral == pytest.approx(expected_integral)
+
+    def test_zero_ki_controller_never_accumulates_integral_under_saturation(self) -> None:
+        # Arrange
+        pid = PID(PIDConfig(kp=2.0, ki=0.0, kb=20.0, u_min=-1.0, u_max=1.0, anti_windup="backcalc"))
+
+        # Act
+        out = pid.step(ref=5.0, meas=0.0, dt=0.01)
+        pid.notify_saturation(True, u_applied=0.5)
+
+        # Assert
+        assert out.saturated
+        assert pid.state.integral == 0.0
