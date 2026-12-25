@@ -236,6 +236,7 @@ class AttitudeRateController:
         anti_windup: AntiWindupMode = "backcalc",
         enable_rate_integrator: bool = True,
         enable_rate_d: bool = True,
+        enable_d_filter: bool = True,
     ) -> None:
         gains = params.gains if isinstance(params, Params) else params
         self.gains = gains
@@ -248,7 +249,11 @@ class AttitudeRateController:
                     kp=gains.rate.kp[i],
                     ki=gains.rate.ki[i] if enable_rate_integrator else 0.0,
                     kd=gains.rate.kd[i] if enable_rate_d else 0.0,
-                    d_cutoff_hz=gains.rate.d_cutoff_hz if gains.rate.kd[i] > 0.0 else None,
+                    d_cutoff_hz=(
+                        gains.rate.d_cutoff_hz
+                        if (enable_d_filter and enable_rate_d and gains.rate.kd[i] > 0.0)
+                        else None
+                    ),
                     kb=gains.rate.kb[i],
                     anti_windup=anti_windup,
                 )
@@ -305,3 +310,35 @@ class AttitudeRateController:
         for i in range(3):
             u_app = None if tau_applied is None else float(tau_applied[i])
             self.rate_pids[i].notify_saturation(True, u_applied=u_app)
+
+
+class SingleLoopPDController:
+    """Direct single-loop attitude PD controller tau = Kp * e_q - Kd * omega (eq:KpKd, S8).
+
+    Reuses the single ``PID`` class per axis with derivative on body rate.
+    """
+
+    def __init__(
+        self,
+        kp: tuple[float, float, float],
+        kd: tuple[float, float, float],
+    ) -> None:
+        self.pids = [
+            PID(PIDConfig(kp=float(kp[i]), ki=0.0, kd=float(kd[i]), anti_windup="none"))
+            for i in range(3)
+        ]
+
+    def reset(self) -> None:
+        for pid in self.pids:
+            pid.reset()
+
+    def update(self, est: StateEstimate, q_ref: np.ndarray, dt: float) -> np.ndarray:
+        """Compute body torque command directly from attitude error and body rate."""
+        att_err = quaternion_attitude_error(est.q, q_ref)
+        return np.array(
+            [
+                self.pids[i].step(float(att_err[i]), 0.0, dt, meas_dot=float(est.omega[i])).u
+                for i in range(3)
+            ],
+            dtype=np.float64,
+        )
