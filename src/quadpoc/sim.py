@@ -1,24 +1,47 @@
-"""Numerical integrators, reproducible run archiving, and Milestone M0 one-axis simulator.
+"""Numerical integrators, reproducible run archiving, and one-axis / 6-DOF simulators.
 
 Core simulator module: depends only on the Python standard library and NumPy.
 References:
 - Single-axis rotational plant: ch07_control.tex (eq:plant)
-- RK4 integration: ch11_simulation.tex (eq:rk4)
-- Reproducible log archive format: ch11_simulation.tex
+- Multi-rate scheduler, ring-buffer latency, RK4, archive format: ch11_simulation.tex (lst:loop)
+- Acceptance scenarios S1, S2: ch12_validation.tex (tab:scenarios)
 """
 
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 import json
+import math
 from pathlib import Path
 import subprocess
 from typing import Any
 
 import numpy as np
 
-from quadpoc.controllers import PID
+from quadpoc.attitude import euler_to_quat
+from quadpoc.controllers import PID, AttitudeRateController
+from quadpoc.dynamics import IntegrationMethod, RigidBodyState, rk4_step, step_rigid_body
+from quadpoc.estimator import PerfectEstimator, StateEstimate
+from quadpoc.mixer import mix
+from quadpoc.motor import MotorBank
+from quadpoc.params import Params
+
+__all__ = [
+    "DelayBuffer",
+    "RunArchive",
+    "euler_step",
+    "get_git_revision",
+    "load_archive",
+    "one_axis_rhs",
+    "rk4_step",
+    "run_attitude_sim",
+    "run_one_axis",
+    "run_scenario_s1",
+    "run_scenario_s2",
+    "save_archive",
+]
 
 
 def get_git_revision() -> str:
@@ -61,17 +84,24 @@ def load_archive(path: Path | str) -> RunArchive:
     return RunArchive(metadata=metadata, series=series)
 
 
-def rk4_step(
-    rhs: Callable[[np.ndarray], np.ndarray],
-    state: np.ndarray,
-    dt: float,
-) -> np.ndarray:
-    """Advance ODE state by dt using classical fourth-order Runge-Kutta (eq:rk4)."""
-    k1 = rhs(state)
-    k2 = rhs(state + 0.5 * dt * k1)
-    k3 = rhs(state + 0.5 * dt * k2)
-    k4 = rhs(state + dt * k3)
-    return state + (dt / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
+class DelayBuffer:
+    """Fixed-depth ring buffer modelling pure loop latency (ch11_simulation.tex)."""
+
+    def __init__(self, depth: int, initial_value: np.ndarray) -> None:
+        if depth < 0:
+            raise ValueError(f"depth must be non-negative, got {depth}")
+        self.depth = depth
+        init = np.asarray(initial_value, dtype=np.float64).copy()
+        self._buf: deque[np.ndarray] = deque(init.copy() for _ in range(depth))
+
+    def push_pop(self, value: np.ndarray) -> np.ndarray:
+        """Insert newest value and return the value delayed by ``depth`` ticks."""
+        arr = np.asarray(value, dtype=np.float64).copy()
+        if self.depth == 0:
+            return arr
+        oldest = self._buf.popleft()
+        self._buf.append(arr)
+        return oldest
 
 
 def euler_step(
@@ -145,7 +175,6 @@ def run_one_axis(
         ref = float(ref_fn(t))
         dist = float(dist_fn(t)) if dist_fn is not None else 0.0
 
-        # Controller receives only measured angle (and optionally rate) + reference
         meas_theta = float(state[0])
         meas_omega = float(state[1]) if use_rate_measurement else None
         out = pid.step(ref, meas_theta, dt, meas_dot=meas_omega)
@@ -210,3 +239,190 @@ def run_one_axis(
         "saturated": sat_arr,
     }
     return RunArchive(metadata=metadata, series=series)
+
+
+def run_attitude_sim(
+    params: Params,
+    *,
+    q_ref_fn: Callable[[float], np.ndarray],
+    t_end: float,
+    thrust_fn: Callable[[float, StateEstimate], float] | None = None,
+    initial_state: RigidBodyState | None = None,
+    estimator: PerfectEstimator | None = None,
+    controller: AttitudeRateController | None = None,
+    latency_s: float | None = None,
+    desaturate: bool = True,
+    integrator: IntegrationMethod = "rk4",
+    f_ext_fn: Callable[[float], np.ndarray] | None = None,
+    seed: int = 0,
+    scenario: str = "attitude",
+) -> RunArchive:
+    """Multi-rate 6-DOF closed-loop simulation for rate and attitude control (lst:loop).
+
+    Schedule (integer multiples of base tick dt = 0.5 ms):
+    - Physics RK4 + MotorBank: every tick (2 kHz)
+    - Estimator + rate loop + mixer: every ``imu_ticks`` (1 kHz)
+    - Attitude loop: every ``attitude_ticks`` (500 Hz)
+
+    The controller sees only ``StateEstimate`` and references, never ``RigidBodyState``.
+    """
+    rates = params.rates
+    dt = rates.dt
+    n_steps = round(t_end / dt)
+    delay_s = rates.latency_s if latency_s is None else float(latency_s)
+    delay_ticks = math.ceil(delay_s / dt) if delay_s > 0.0 else 0
+
+    state = RigidBodyState.hover() if initial_state is None else initial_state
+    est_mod = PerfectEstimator() if estimator is None else estimator
+    ctrl = AttitudeRateController(params) if controller is None else controller
+    motors = MotorBank(params)
+
+    est_mod.reset(state)
+    ctrl.reset()
+
+    hover_omega = np.full(4, params.vehicle.omega_hover, dtype=np.float64)
+    cmd_delay = DelayBuffer(delay_ticks, hover_omega)
+
+    t_arr = np.arange(n_steps + 1, dtype=np.float64) * dt
+    p_arr = np.zeros((n_steps + 1, 3), dtype=np.float64)
+    v_arr = np.zeros((n_steps + 1, 3), dtype=np.float64)
+    q_arr = np.zeros((n_steps + 1, 4), dtype=np.float64)
+    omega_arr = np.zeros((n_steps + 1, 3), dtype=np.float64)
+
+    p_hat_arr = np.zeros((n_steps + 1, 3), dtype=np.float64)
+    v_hat_arr = np.zeros((n_steps + 1, 3), dtype=np.float64)
+    q_hat_arr = np.zeros((n_steps + 1, 4), dtype=np.float64)
+    omega_hat_arr = np.zeros((n_steps + 1, 3), dtype=np.float64)
+
+    q_ref_arr = np.zeros((n_steps + 1, 4), dtype=np.float64)
+    omega_ref_arr = np.zeros((n_steps + 1, 3), dtype=np.float64)
+    t_cmd_arr = np.zeros(n_steps + 1, dtype=np.float64)
+    tau_cmd_arr = np.zeros((n_steps + 1, 3), dtype=np.float64)
+    omega_cmd_arr = np.zeros((n_steps + 1, 4), dtype=np.float64)
+    omega_motor_arr = np.zeros((n_steps + 1, 4), dtype=np.float64)
+    sat_arr = np.zeros(n_steps + 1, dtype=np.bool_)
+
+    est = est_mod.update(state, rates.dt_imu)
+    q_ref = np.asarray(q_ref_fn(0.0), dtype=np.float64)
+    t_cmd = params.vehicle.hover_thrust
+    tau_cmd = np.zeros(3, dtype=np.float64)
+    omega_cmd = hover_omega.copy()
+    saturated = False
+
+    for k in range(n_steps + 1):
+        t = float(t_arr[k])
+        q_ref = np.asarray(q_ref_fn(t), dtype=np.float64)
+
+        if k % rates.imu_ticks == 0:
+            est = est_mod.update(state, rates.dt_imu)
+            if k % rates.attitude_ticks == 0:
+                ctrl.update_attitude(est, q_ref, rates.dt_attitude)
+            t_cmd = params.vehicle.hover_thrust if thrust_fn is None else float(thrust_fn(t, est))
+            tau_cmd = ctrl.update_rate(est, rates.dt_imu)
+            mix_out = mix(t_cmd, tau_cmd, params, desaturate=desaturate)
+            omega_cmd = mix_out.omega_cmd
+            saturated = mix_out.saturated
+            ctrl.notify_saturation(saturated, tau_applied=mix_out.tau_achieved)
+
+        p_arr[k] = state.p
+        v_arr[k] = state.v
+        q_arr[k] = state.q
+        omega_arr[k] = state.omega
+
+        p_hat_arr[k] = est.p
+        v_hat_arr[k] = est.v
+        q_hat_arr[k] = est.q
+        omega_hat_arr[k] = est.omega
+
+        q_ref_arr[k] = q_ref
+        omega_ref_arr[k] = ctrl.omega_ref
+        t_cmd_arr[k] = t_cmd
+        tau_cmd_arr[k] = tau_cmd
+        omega_cmd_arr[k] = omega_cmd
+        omega_motor_arr[k] = motors.omega
+        sat_arr[k] = saturated
+
+        if k < n_steps:
+            omega_delayed = cmd_delay.push_pop(omega_cmd)
+            T_actual, tau_actual = motors.step(omega_delayed, dt)
+            f_ext = None if f_ext_fn is None else np.asarray(f_ext_fn(t), dtype=np.float64)
+            state = step_rigid_body(
+                state,
+                T_actual,
+                tau_actual,
+                dt,
+                params,
+                method=integrator,
+                f_ext=f_ext,
+            )
+
+    metadata: dict[str, Any] = {
+        "scenario": scenario,
+        "seed": int(seed),
+        "git_revision": get_git_revision(),
+        "integrator": integrator,
+        "dt": float(dt),
+        "t_end": float(t_end),
+        "latency_s": float(delay_s),
+        "desaturate": bool(desaturate),
+        "config": params.to_dict(),
+    }
+    series = {
+        "t": t_arr,
+        "p": p_arr,
+        "v": v_arr,
+        "q": q_arr,
+        "omega": omega_arr,
+        "p_hat": p_hat_arr,
+        "v_hat": v_hat_arr,
+        "q_hat": q_hat_arr,
+        "omega_hat": omega_hat_arr,
+        "q_ref": q_ref_arr,
+        "omega_ref": omega_ref_arr,
+        "T_cmd": t_cmd_arr,
+        "tau_cmd": tau_cmd_arr,
+        "omega_cmd": omega_cmd_arr,
+        "omega_motor": omega_motor_arr,
+        "saturated": sat_arr,
+    }
+    return RunArchive(metadata=metadata, series=series)
+
+
+def run_scenario_s1(params: Params, *, t_end: float = 5.0, seed: int = 0) -> RunArchive:
+    """Scenario S1: hover with Perfect estimator (tab:scenarios, pos err < 1 mm after 5 s)."""
+    q_level = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64)
+    return run_attitude_sim(
+        params,
+        q_ref_fn=lambda _t: q_level,
+        t_end=t_end,
+        initial_state=RigidBodyState.hover(p=(0.0, 0.0, 1.0)),
+        seed=seed,
+        scenario="S1_hover_perfect",
+    )
+
+
+def run_scenario_s2(
+    params: Params,
+    *,
+    step_deg: float = 10.0,
+    step_time: float = 0.0,
+    t_end: float = 1.5,
+    latency_s: float | None = None,
+    seed: int = 0,
+) -> RunArchive:
+    """Scenario S2: 10 deg roll step with Perfect estimator (tab:scenarios, ch09_tuning.tex)."""
+    q_level = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64)
+    q_roll = euler_to_quat(math.radians(step_deg), 0.0, 0.0)
+
+    def q_ref_fn(t: float) -> np.ndarray:
+        return q_roll if t >= step_time else q_level
+
+    return run_attitude_sim(
+        params,
+        q_ref_fn=q_ref_fn,
+        t_end=t_end,
+        initial_state=RigidBodyState.hover(p=(0.0, 0.0, 1.0)),
+        latency_s=latency_s,
+        seed=seed,
+        scenario="S2_roll_step_perfect",
+    )
