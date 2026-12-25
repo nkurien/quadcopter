@@ -26,6 +26,7 @@ from quadpoc.controllers import (
     PID,
     AntiWindupMode,
     AttitudeRateController,
+    CascadedController,
     PIDConfig,
     SingleLoopPDController,
 )
@@ -56,9 +57,12 @@ __all__ = [
     "run_rate_sim",
     "run_scenario_s1",
     "run_scenario_s2",
+    "run_scenario_s3",
+    "run_scenario_s4",
     "run_scenario_s5",
     "run_scenario_s6",
     "run_scenario_s8",
+    "run_sim",
     "save_archive",
 ]
 
@@ -707,4 +711,231 @@ def run_scenario_s8(
     return RunArchive(
         metadata=metadata,
         series={"t": t_arr, "q": q_arr, "omega": omega_arr},
+    )
+
+
+def run_sim(
+    params: Params,
+    *,
+    p_ref_fn: Callable[[float], np.ndarray],
+    t_end: float,
+    yaw_ref_fn: Callable[[float], float] | None = None,
+    initial_state: RigidBodyState | None = None,
+    sensors: SensorSuite | None = None,
+    estimator: Estimator | None = None,
+    controller: CascadedController | None = None,
+    latency_s: float | None = None,
+    desaturate: bool = True,
+    integrator: IntegrationMethod = "rk4",
+    f_ext_fn: Callable[[float], np.ndarray] | None = None,
+    seed: int = 0,
+    scenario: str = "full_6dof",
+) -> RunArchive:
+    """Full 4-layer cascaded 6-DOF closed-loop simulator (ch11_simulation.tex, lst:loop).
+
+    Schedule (integer multiples of base tick dt = 0.5 ms):
+    - Physics RK4 + MotorBank: 2 kHz (every tick)
+    - Sensors + estimator + rate loop + mixer: 1 kHz (every ``imu_ticks``)
+    - Attitude loop: 500 Hz (every ``attitude_ticks``)
+    - Position sensor + position & velocity loops: 100 Hz (every ``position_ticks``)
+    """
+    rates = params.rates
+    dt = rates.dt
+    n_steps = round(t_end / dt)
+    delay_s = rates.latency_s if latency_s is None else float(latency_s)
+    delay_ticks = math.ceil(delay_s / dt) if delay_s > 0.0 else 0
+
+    state = RigidBodyState.hover() if initial_state is None else initial_state
+    est_mod: Estimator = PerfectEstimator() if estimator is None else estimator
+    if sensors is None and not isinstance(est_mod, PerfectEstimator):
+        sensors = SensorSuite(params, seed=seed)
+    ctrl = CascadedController(params) if controller is None else controller
+    motors = MotorBank(params)
+
+    if sensors is not None:
+        sensors.reset(seed=seed)
+    est_mod.reset(state)
+    ctrl.reset()
+
+    hover_omega = np.full(4, params.vehicle.omega_hover, dtype=np.float64)
+    cmd_delay = DelayBuffer(delay_ticks, hover_omega)
+
+    t_arr = np.arange(n_steps + 1, dtype=np.float64) * dt
+    p_arr = np.zeros((n_steps + 1, 3), dtype=np.float64)
+    v_arr = np.zeros((n_steps + 1, 3), dtype=np.float64)
+    q_arr = np.zeros((n_steps + 1, 4), dtype=np.float64)
+    omega_arr = np.zeros((n_steps + 1, 3), dtype=np.float64)
+
+    p_hat_arr = np.zeros((n_steps + 1, 3), dtype=np.float64)
+    v_hat_arr = np.zeros((n_steps + 1, 3), dtype=np.float64)
+    q_hat_arr = np.zeros((n_steps + 1, 4), dtype=np.float64)
+    omega_hat_arr = np.zeros((n_steps + 1, 3), dtype=np.float64)
+
+    p_ref_arr = np.zeros((n_steps + 1, 3), dtype=np.float64)
+    v_ref_arr = np.zeros((n_steps + 1, 3), dtype=np.float64)
+    q_ref_arr = np.zeros((n_steps + 1, 4), dtype=np.float64)
+    omega_ref_arr = np.zeros((n_steps + 1, 3), dtype=np.float64)
+    t_cmd_arr = np.zeros(n_steps + 1, dtype=np.float64)
+    tau_cmd_arr = np.zeros((n_steps + 1, 3), dtype=np.float64)
+    omega_cmd_arr = np.zeros((n_steps + 1, 4), dtype=np.float64)
+    omega_motor_arr = np.zeros((n_steps + 1, 4), dtype=np.float64)
+    sat_arr = np.zeros(n_steps + 1, dtype=np.bool_)
+
+    T_actual, tau_actual = motors.wrench()
+    est = StateEstimate(
+        p=state.p.copy(),
+        v=state.v.copy(),
+        q=state.q.copy(),
+        omega=state.omega.copy(),
+    )
+    tau_cmd = np.zeros(3, dtype=np.float64)
+    omega_cmd = hover_omega.copy()
+    saturated = False
+
+    for k in range(n_steps + 1):
+        t = float(t_arr[k])
+        p_ref = np.asarray(p_ref_fn(t), dtype=np.float64)
+        yaw_ref = 0.0 if yaw_ref_fn is None else float(yaw_ref_fn(t))
+        f_ext = None if f_ext_fn is None else np.asarray(f_ext_fn(t), dtype=np.float64)
+
+        if k % rates.imu_ticks == 0:
+            if isinstance(est_mod, PerfectEstimator):
+                est = est_mod.update(state, rates.dt_imu)
+            else:
+                assert sensors is not None
+                v_dot = f(state, T_actual, tau_actual, params, f_ext=f_ext)[3:6]
+                meas = sensors.sample(
+                    state,
+                    v_dot,
+                    rates.dt_imu,
+                    t=t,
+                    include_pos=(k % rates.position_ticks == 0),
+                )
+                est = est_mod.update(meas, rates.dt_imu)
+
+            if k % rates.position_ticks == 0:
+                ctrl.update_position(est, p_ref, yaw_ref, rates.dt_position)
+            if k % rates.attitude_ticks == 0:
+                ctrl.update_attitude(est, rates.dt_attitude)
+            tau_cmd = ctrl.update_rate(est, rates.dt_imu)
+            mix_out = mix(ctrl.t_cmd, tau_cmd, params, desaturate=desaturate)
+            omega_cmd = mix_out.omega_cmd
+            saturated = mix_out.saturated
+            ctrl.notify_saturation(saturated, tau_applied=mix_out.tau_achieved)
+
+        p_arr[k] = state.p
+        v_arr[k] = state.v
+        q_arr[k] = state.q
+        omega_arr[k] = state.omega
+
+        p_hat_arr[k] = est.p
+        v_hat_arr[k] = est.v
+        q_hat_arr[k] = est.q
+        omega_hat_arr[k] = est.omega
+
+        p_ref_arr[k] = p_ref
+        v_ref_arr[k] = ctrl.v_ref
+        q_ref_arr[k] = ctrl.q_ref
+        omega_ref_arr[k] = ctrl.omega_ref
+        t_cmd_arr[k] = ctrl.t_cmd
+        tau_cmd_arr[k] = tau_cmd
+        omega_cmd_arr[k] = omega_cmd
+        omega_motor_arr[k] = motors.omega
+        sat_arr[k] = saturated
+
+        if k < n_steps:
+            omega_delayed = cmd_delay.push_pop(omega_cmd)
+            T_actual, tau_actual = motors.step(omega_delayed, dt)
+            state = step_rigid_body(
+                state,
+                T_actual,
+                tau_actual,
+                dt,
+                params,
+                method=integrator,
+                f_ext=f_ext,
+            )
+
+    metadata: dict[str, Any] = {
+        "scenario": scenario,
+        "seed": int(seed),
+        "git_revision": get_git_revision(),
+        "integrator": integrator,
+        "estimator": type(est_mod).__name__,
+        "dt": float(dt),
+        "t_end": float(t_end),
+        "latency_s": float(delay_s),
+        "desaturate": bool(desaturate),
+        "config": params.to_dict(),
+    }
+    return RunArchive(
+        metadata=metadata,
+        series={
+            "t": t_arr,
+            "p": p_arr,
+            "v": v_arr,
+            "q": q_arr,
+            "omega": omega_arr,
+            "p_hat": p_hat_arr,
+            "v_hat": v_hat_arr,
+            "q_hat": q_hat_arr,
+            "omega_hat": omega_hat_arr,
+            "p_ref": p_ref_arr,
+            "v_ref": v_ref_arr,
+            "q_ref": q_ref_arr,
+            "omega_ref": omega_ref_arr,
+            "T_cmd": t_cmd_arr,
+            "tau_cmd": tau_cmd_arr,
+            "omega_cmd": omega_cmd_arr,
+            "omega_motor": omega_motor_arr,
+            "saturated": sat_arr,
+        },
+    )
+
+
+def run_scenario_s3(
+    params: Params,
+    *,
+    step_m: tuple[float, float, float] = (1.0, 0.0, 0.0),
+    t_end: float = 12.0,
+    seed: int = 0,
+) -> RunArchive:
+    """Scenario S3: 1 m position step with Perfect estimator (tab:scenarios)."""
+    p0 = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+    p_target = p0 + np.asarray(step_m, dtype=np.float64)
+    return run_sim(
+        params,
+        p_ref_fn=lambda _t: p_target,
+        t_end=t_end,
+        initial_state=RigidBodyState.hover(p=p0),
+        seed=seed,
+        scenario="S3_position_step",
+    )
+
+
+def run_scenario_s4(
+    params: Params,
+    *,
+    gust_fraction: float = 0.10,
+    gust_time: float = 5.0,
+    t_end: float = 26.0,
+    seed: int = 0,
+) -> RunArchive:
+    """Scenario S4: constant lateral force of 10% weight from t = 5 s (tab:scenarios)."""
+    p0 = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+    f_lat = float(gust_fraction) * params.vehicle.hover_thrust
+    f_gust = np.array([0.0, f_lat, 0.0], dtype=np.float64)
+    f_zero = np.zeros(3, dtype=np.float64)
+
+    def f_ext_fn(t: float) -> np.ndarray:
+        return f_gust if t >= gust_time else f_zero
+
+    return run_sim(
+        params,
+        p_ref_fn=lambda _t: p0,
+        t_end=t_end,
+        initial_state=RigidBodyState.hover(p=p0),
+        f_ext_fn=f_ext_fn,
+        seed=seed,
+        scenario="S4_lateral_gust",
     )
