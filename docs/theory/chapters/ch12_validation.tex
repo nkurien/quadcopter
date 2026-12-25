@@ -16,7 +16,7 @@ Each scenario runs with the reference vehicle and gains (\cref{tab:vehicle,tab:g
 \textbf{ID} & \textbf{Scenario} & \textbf{Acceptance criterion} \\
 \midrule
 S1 & Hover, perfect estimator & Position error $<\SI{1}{mm}$ after \SI{5}{s} \\
-S2 & Roll step $10^\circ$, perfect estimator & Overshoot $<5\%$; $2\%$ settling time within $10\%$ of the \SI{0.37}{s} predicted by the linear model with motor lag and delay (\cref{ch:tuning}) \\
+S2 & Roll step $10^\circ$, perfect estimator & Overshoot $<5\%$; $2\%$ settling time within $10\%$ of the linear-model prediction with motor lag and delay (\SI{0.37}{s} for P rate loop; \SI{0.42}{s} with $K_{i\omega}=\SI{0.20}{N.m/rad}$, \cref{ch:tuning}) \\
 S3 & Position step \SI{1}{m} & Overshoot $<5\%$; settles (2\%) within \SI{10}{s}; tilt never exceeds $15^\circ$ \\
 S4 & Constant lateral force of $10\%$ of weight from $t=\SI{5}{s}$ & Position error returns below \SI{1}{cm} within \SI{20}{s}; steady tilt $\approx\arctan0.1=5.7^\circ$ \\
 S5 & Hover with noisy, biased IMU and estimator & Attitude RMS error $<1^\circ$; position RMS $<\SI{5}{cm}$ \\

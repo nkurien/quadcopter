@@ -80,7 +80,7 @@ m = 0.50 kg, ell = 0.125 m, Jxx = Jyy = 3.0e-3, Jzz = 5.5e-3 kg·m², kT = 3.0e-
 
 Write tests alongside each module, each against an **analytic** result (full table in `ch11_simulation.tex`): free fall, hover equilibrium, torque-free energy and |L| conservation, constant-torque rotation, motor step response (63.2% at tau_m), mixer round trip, attitude conversion round trips, linearised-model agreement, complementary-filter bias offset `b·tau`, closed-loop step vs predictions.
 
-Closed-loop acceptance scenarios S1 to S8 are in `ch12_validation.tex`. Key prediction for S2: a small roll step has near-zero overshoot and a 2% settling time of about 0.37 s (linear model with motor lag and delay).
+Closed-loop acceptance scenarios S1 to S8 are in `ch12_validation.tex`. Key prediction for S2: a small roll step has near-zero overshoot and a 2% settling time of about 0.37 s for the P rate loop (`Ki_omega = 0`) or 0.42 s with the default PI rate integrator (`Ki_omega = 0.20`), matching the linear model with motor lag and delay.
 
 Run: `pytest -q`. A change that breaks an analytic test is a bug in the code or in the derivation: find out which, and fix the document too if it is the latter.
 
