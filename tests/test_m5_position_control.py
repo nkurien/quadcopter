@@ -237,6 +237,36 @@ class TestFullCascadeIntegrationAndPlotting:
         assert step_max_tilt_deg < 40.0
         assert step_final_err_m < 0.10
 
+    @pytest.mark.parametrize("seed", [1, 3, 7])
+    def test_complementary_kf_4layer_10m_step_reaches_target_without_flipping(
+        self,
+        params: Params,
+        seed: int,
+    ) -> None:
+        # Arrange
+        p0 = np.array([0.0, 0.0, 1.0])
+        p_target = np.array([10.0, 0.0, 1.0])
+        bias = (math.radians(1.5), math.radians(-1.0), math.radians(0.5))
+
+        # Act: 4-layer 10 m step with gyro bias
+        arch = run_sim(
+            params,
+            p_ref_fn=lambda _t: p_target,
+            t_end=15.0,
+            initial_state=RigidBodyState.hover(p=p0),
+            sensors=SensorSuite(params, seed=seed, gyro_bias_init=bias),
+            estimator=ComplementaryKFEstimator(params),
+            seed=seed,
+            scenario="P0_1_kf_10m_step",
+        )
+        eulers_deg = np.degrees([quat_to_euler(q)[:2] for q in arch.series["q"]])
+        max_tilt_deg = float(np.max(np.abs(eulers_deg)))
+        final_err_m = float(np.linalg.norm(arch.series["p"][-1] - p_target))
+
+        # Assert: reaches target cleanly without flipping on all seeds
+        assert max_tilt_deg < 50.0
+        assert final_err_m < 0.15
+
     def test_position_plot_renders_strictly_from_saved_log(
         self,
         params: Params,
