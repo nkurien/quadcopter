@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <optional>
 #include <utility>
 
@@ -14,6 +15,12 @@
 
 namespace quadpoc {
 
+constexpr float kKfMinS = 1e-7f;
+
+inline bool vec3_is_finite(const Vec3& v) noexcept {
+    return std::isfinite(v[0]) && std::isfinite(v[1]) && std::isfinite(v[2]);
+}
+
 struct SensorMeasurement {
     float t{0.0f};
     Vec3 gyro{0.0f, 0.0f, 0.0f};
@@ -22,6 +29,13 @@ struct SensorMeasurement {
     std::optional<Vec3> pos{};
     std::optional<Vec3> vel{};
 };
+
+inline bool meas_is_finite(const SensorMeasurement& meas) noexcept {
+    return std::isfinite(meas.t) && vec3_is_finite(meas.gyro) && vec3_is_finite(meas.accel) &&
+           (!meas.yaw.has_value() || std::isfinite(*meas.yaw)) &&
+           (!meas.pos.has_value() || vec3_is_finite(*meas.pos)) &&
+           (!meas.vel.has_value() || vec3_is_finite(*meas.vel));
+}
 
 inline std::pair<float, float> accel_tilt_angles(const Vec3& accel) noexcept {
     const float phi = std::atan2(accel[1], accel[2]);
@@ -52,6 +66,9 @@ public:
     }
 
     void predict(const Vec3& a_world, float dt) noexcept {
+        if (!std::isfinite(dt) || dt <= 0.0f || !vec3_is_finite(a_world)) {
+            return;
+        }
         const float dt2 = dt * dt;
         const float g0 = 0.5f * dt2;
         const float g1 = dt;
@@ -78,12 +95,18 @@ public:
     }
 
     void update_position(const Vec3& pos_meas) noexcept {
+        if (!vec3_is_finite(pos_meas)) {
+            return;
+        }
         for (std::size_t i = 0; i < 3; ++i) {
             const float p00 = cov[i][0][0];
             const float p01 = cov[i][0][1];
             const float p10 = cov[i][1][0];
             const float p11 = cov[i][1][1];
             const float s_val = p00 + r_pos;
+            if (!std::isfinite(s_val) || s_val <= kKfMinS) {
+                continue;
+            }
             const float k0 = p00 / s_val;
             const float k1 = p10 / s_val;
             const float innov = pos_meas[i] - p[i];
@@ -97,12 +120,18 @@ public:
     }
 
     void update_velocity(const Vec3& vel_meas) noexcept {
+        if (!vec3_is_finite(vel_meas)) {
+            return;
+        }
         for (std::size_t i = 0; i < 3; ++i) {
             const float p00 = cov[i][0][0];
             const float p01 = cov[i][0][1];
             const float p10 = cov[i][1][0];
             const float p11 = cov[i][1][1];
             const float s_val = p11 + r_vel;
+            if (!std::isfinite(s_val) || s_val <= kKfMinS) {
+                continue;
+            }
             const float k0 = p01 / s_val;
             const float k1 = p11 / s_val;
             const float innov = vel_meas[i] - v[i];
@@ -217,6 +246,11 @@ public:
             }
 
             const float s_val = pp[0][0] + r_pos;
+            if (!std::isfinite(s_val) || s_val <= kKfMinS) {
+                x[axis] = xp;
+                cov[axis] = pp;
+                continue;
+            }
             const Vec3 k{pp[0][0] / s_val, pp[1][0] / s_val, pp[2][0] / s_val};
             const float innov = pos_meas[axis] - xp[0];
             for (std::size_t r = 0; r < 3; ++r) {
@@ -242,6 +276,11 @@ public:
     Vec3 bias{0.0f, 0.0f, 0.0f};
     KinematicAccelTracker accel_tracker;
     PositionVelocityKf pos_kf;
+    StateEstimate last_estimate{};
+    float fault_hold_s{0.0f};
+    bool fault_active{false};
+    bool fault_latched{false};
+    std::uint32_t fault_count{0};
 
     explicit MahonyEstimator(const Params& p, bool pos_aiding = true) noexcept
         : params(p),
@@ -263,9 +302,28 @@ public:
         bias = {0.0f, 0.0f, 0.0f};
         accel_tracker.reset(p0, v0);
         pos_kf.reset(p0, v0);
+        last_estimate = StateEstimate{p0, v0, q, {0.0f, 0.0f, 0.0f}};
+        fault_hold_s = 0.0f;
+        fault_active = false;
+        fault_latched = false;
+        fault_count = 0;
     }
 
     StateEstimate update(const SensorMeasurement& meas, float dt) noexcept {
+        if (!std::isfinite(dt) || dt <= 0.0f || !meas_is_finite(meas)) {
+            const float dt_step = (std::isfinite(dt) && dt > 0.0f) ? dt : params.rates.dt_imu;
+            if (fault_count < 0xFFFFFFFFu) {
+                ++fault_count;
+            }
+            fault_active = true;
+            fault_hold_s += dt_step;
+            if (fault_hold_s > params.rates.max_fault_hold_s) {
+                fault_latched = true;
+            }
+            return last_estimate;
+        }
+        fault_active = false;
+        fault_hold_s = 0.0f;
         const float g = params.vehicle.gravity;
         const EstimatorParams& ep = params.estimator;
         const Mat3 r_hat = quat_to_r(q);
@@ -338,7 +396,8 @@ public:
             pos_kf.update_velocity(*meas.vel);
         }
 
-        return StateEstimate{pos_kf.p, pos_kf.v, q, omega_hat};
+        last_estimate = StateEstimate{pos_kf.p, pos_kf.v, q, omega_hat};
+        return last_estimate;
     }
 };
 

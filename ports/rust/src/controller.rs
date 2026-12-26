@@ -96,21 +96,46 @@ pub fn thrust_vector_to_attitude(
     (thrust, q_ref, r_des)
 }
 
+#[inline]
+fn vec3_finite(v: Vec3) -> bool {
+    v[0].is_finite() && v[1].is_finite() && v[2].is_finite()
+}
+
+#[inline]
+fn quat_finite(q: Quat) -> bool {
+    q[0].is_finite() && q[1].is_finite() && q[2].is_finite() && q[3].is_finite()
+}
+
 /// Inner attitude-P + rate-PID cascaded controller (eq:attq, eq:rateloop).
 #[derive(Debug, Clone, Copy)]
 pub struct AttitudeRateController {
     pub attitude_pids: [Pid; 3],
     pub rate_pids: [Pid; 3],
     pub omega_ref: Vec3,
+    pub last_tau: Vec3,
+    pub max_fault_hold_s: f32,
+    pub fault_hold_s: f32,
+    pub fault_active: bool,
+    pub fault_latched: bool,
+    pub fault_count: u32,
 }
 
 impl AttitudeRateController {
     pub fn new(gains: &GainsParams, anti_windup: AntiWindupMode) -> Self {
+        Self::with_fault_hold(gains, anti_windup, 0.005)
+    }
+
+    pub fn with_fault_hold(
+        gains: &GainsParams,
+        anti_windup: AntiWindupMode,
+        max_fault_hold_s: f32,
+    ) -> Self {
         let mut att = [Pid::new(PidConfig::new(0.0)); 3];
         let mut rate = [Pid::new(PidConfig::new(0.0)); 3];
         for i in 0..3 {
             let mut a_cfg = PidConfig::new(gains.attitude.kp[i]);
             a_cfg.anti_windup = AntiWindupMode::None;
+            a_cfg.max_fault_hold_s = max_fault_hold_s;
             att[i] = Pid::new(a_cfg);
 
             let mut r_cfg = PidConfig::new(gains.rate.kp[i]);
@@ -123,12 +148,19 @@ impl AttitudeRateController {
             };
             r_cfg.kb = gains.rate.kb[i];
             r_cfg.anti_windup = anti_windup;
+            r_cfg.max_fault_hold_s = max_fault_hold_s;
             rate[i] = Pid::new(r_cfg);
         }
         Self {
             attitude_pids: att,
             rate_pids: rate,
             omega_ref: [0.0; 3],
+            last_tau: [0.0; 3],
+            max_fault_hold_s,
+            fault_hold_s: 0.0,
+            fault_active: false,
+            fault_latched: false,
+            fault_count: 0,
         }
     }
 
@@ -140,9 +172,34 @@ impl AttitudeRateController {
             p.reset();
         }
         self.omega_ref = [0.0; 3];
+        self.last_tau = [0.0; 3];
+        self.fault_hold_s = 0.0;
+        self.fault_active = false;
+        self.fault_latched = false;
+        self.fault_count = 0;
+    }
+
+    fn record_fault(&mut self, dt: f32) {
+        let dt_step = if dt.is_finite() && dt > 0.0 {
+            dt
+        } else {
+            0.001
+        };
+        self.fault_count = self.fault_count.saturating_add(1);
+        self.fault_active = true;
+        self.fault_hold_s += dt_step;
+        if self.fault_hold_s > self.max_fault_hold_s {
+            self.fault_latched = true;
+        }
     }
 
     pub fn update_attitude(&mut self, est: &StateEstimate, q_ref: Quat, dt: f32) -> Vec3 {
+        if !dt.is_finite() || dt <= 0.0 || !quat_finite(est.q) || !quat_finite(q_ref) {
+            self.record_fault(dt);
+            return self.omega_ref;
+        }
+        self.fault_active = false;
+        self.fault_hold_s = 0.0;
         let err = quaternion_attitude_error(est.q, q_ref);
         for (i, &e_i) in err.iter().enumerate() {
             self.omega_ref[i] = self.attitude_pids[i].step(e_i, 0.0, dt, None, 0.0).u;
@@ -152,12 +209,19 @@ impl AttitudeRateController {
 
     pub fn update_rate(&mut self, est: &StateEstimate, dt: f32, omega_ref: Option<Vec3>) -> Vec3 {
         let target = omega_ref.unwrap_or(self.omega_ref);
+        if !dt.is_finite() || dt <= 0.0 || !vec3_finite(est.omega) || !vec3_finite(target) {
+            self.record_fault(dt);
+            return self.last_tau;
+        }
+        self.fault_active = false;
+        self.fault_hold_s = 0.0;
         let mut tau = [0.0_f32; 3];
         for i in 0..3 {
             tau[i] = self.rate_pids[i]
                 .step(target[i], est.omega[i], dt, None, 0.0)
                 .u;
         }
+        self.last_tau = tau;
         tau
     }
 
@@ -205,7 +269,11 @@ impl CascadedController {
             params,
             position_pids: pos_pids,
             velocity_pids: vel_pids,
-            inner: AttitudeRateController::new(gains, anti_windup),
+            inner: AttitudeRateController::with_fault_hold(
+                gains,
+                anti_windup,
+                params.rates.max_fault_hold_s,
+            ),
             v_ref: [0.0; 3],
             a_des: [0.0; 3],
             t_cmd: params.vehicle.hover_thrust(),
@@ -234,6 +302,16 @@ impl CascadedController {
         yaw_ref: f32,
         dt: f32,
     ) -> (f32, Quat) {
+        if !dt.is_finite()
+            || dt <= 0.0
+            || !vec3_finite(est.p)
+            || !vec3_finite(est.v)
+            || !vec3_finite(p_ref)
+            || !yaw_ref.is_finite()
+        {
+            self.inner.record_fault(dt);
+            return (self.t_cmd, self.q_ref);
+        }
         for (i, &p_i) in p_ref.iter().enumerate() {
             self.v_ref[i] = self.position_pids[i].step(p_i, est.p[i], dt, None, 0.0).u;
             self.a_des[i] = self.velocity_pids[i]

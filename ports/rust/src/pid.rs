@@ -27,6 +27,7 @@ pub struct PidConfig {
     pub u_max: Option<f32>,
     pub kb: f32,
     pub anti_windup: AntiWindupMode,
+    pub max_fault_hold_s: f32,
 }
 
 impl PidConfig {
@@ -42,6 +43,7 @@ impl PidConfig {
             u_max: None,
             kb: 0.0,
             anti_windup: AntiWindupMode::Backcalc,
+            max_fault_hold_s: 0.005,
         }
     }
 }
@@ -53,8 +55,13 @@ pub struct PidState {
     pub prev_meas: Option<f32>,
     pub last_error: f32,
     pub last_u_raw: f32,
+    pub last_u: f32,
     pub last_dt: f32,
     pub last_integral_delta: f32,
+    pub fault_hold_s: f32,
+    pub fault_active: bool,
+    pub fault_latched: bool,
+    pub fault_count: u32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -66,6 +73,7 @@ pub struct PidOutput {
     pub d: f32,
     pub ff: f32,
     pub saturated: bool,
+    pub valid: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -84,8 +92,13 @@ impl Pid {
                 prev_meas: None,
                 last_error: 0.0,
                 last_u_raw: 0.0,
+                last_u: 0.0,
                 last_dt: 0.0,
                 last_integral_delta: 0.0,
+                fault_hold_s: 0.0,
+                fault_active: false,
+                fault_latched: false,
+                fault_count: 0,
             },
         }
     }
@@ -105,6 +118,41 @@ impl Pid {
     ) -> PidOutput {
         let cfg = self.config;
         let st = &mut self.state;
+
+        let valid_inputs = dt.is_finite()
+            && dt > 0.0
+            && r.is_finite()
+            && meas.is_finite()
+            && ref_dot.is_finite()
+            && meas_dot.is_none_or(f32::is_finite);
+        if !valid_inputs {
+            let dt_step = if dt.is_finite() && dt > 0.0 {
+                dt
+            } else if st.last_dt > 0.0 {
+                st.last_dt
+            } else {
+                0.001
+            };
+            st.fault_count = st.fault_count.saturating_add(1);
+            st.fault_active = true;
+            st.fault_hold_s += dt_step;
+            if st.fault_hold_s > cfg.max_fault_hold_s {
+                st.fault_latched = true;
+            }
+            return PidOutput {
+                u: st.last_u,
+                u_raw: st.last_u,
+                p: 0.0,
+                i: st.integral,
+                d: st.d_filtered,
+                ff: 0.0,
+                saturated: false,
+                valid: false,
+            };
+        }
+
+        st.fault_active = false;
+        st.fault_hold_s = 0.0;
 
         let error = r - meas;
         let p_term = cfg.kp * (cfg.beta * r - meas);
@@ -134,12 +182,16 @@ impl Pid {
 
         let u_raw = p_term + i_term + d_term + ff_term;
         let mut u = u_raw;
-        if let Some(lo) = cfg.u_min {
+        let (u_min, u_max) = match (cfg.u_min, cfg.u_max) {
+            (Some(lo), Some(hi)) if lo > hi => (Some(hi), Some(lo)),
+            pair => pair,
+        };
+        if let Some(lo) = u_min {
             if u < lo {
                 u = lo;
             }
         }
-        if let Some(hi) = cfg.u_max {
+        if let Some(hi) = u_max {
             if u > hi {
                 u = hi;
             }
@@ -170,6 +222,7 @@ impl Pid {
         st.prev_meas = Some(meas);
         st.last_error = error;
         st.last_u_raw = u_raw;
+        st.last_u = u;
         st.last_dt = dt;
         st.last_integral_delta = delta_i;
 
@@ -181,6 +234,7 @@ impl Pid {
             d: d_term,
             ff: ff_term,
             saturated,
+            valid: true,
         }
     }
 

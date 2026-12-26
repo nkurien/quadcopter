@@ -150,3 +150,56 @@ class TestPIDFeedforwardAndAntiWindup:
             PID(PIDConfig(kp=1.0, anti_windup="invalid"))  # type: ignore[arg-type]
         with pytest.raises(ValueError, match="dt must be positive"):
             pid.step(ref=0.0, meas=0.0, dt=0.0)
+
+
+class TestPIDFaultHandling:
+    """Bounded-hold fault contract for non-finite inputs (P0.3)."""
+
+    def test_single_nan_holds_last_output_and_recovers_immediately(self) -> None:
+        # Arrange
+        pid = PID(PIDConfig(kp=2.0, ki=5.0, kd=0.5, max_fault_hold_s=0.005))
+        good1 = pid.step(ref=1.0, meas=0.2, dt=0.001)
+        i_before = pid.state.integral
+
+        # Act: inject one NaN sample, then resume good data
+        bad = pid.step(ref=1.0, meas=float("nan"), dt=0.001)
+        good2 = pid.step(ref=1.0, meas=0.2, dt=0.001)
+
+        # Assert: held valid output without poisoning integrator, recovered cleanly
+        assert good1.valid
+        assert not bad.valid
+        assert bad.u == pytest.approx(good1.u)
+        assert pid.state.integral != pytest.approx(float("nan"))
+        assert math.isfinite(pid.state.integral)
+        assert good2.valid
+        assert math.isfinite(good2.u)
+        assert not pid.state.fault_active
+        assert not pid.state.fault_latched
+        assert pid.state.fault_count == 1
+        assert i_before != 0.0
+
+    def test_sustained_nan_exceeding_hold_limit_latches_fault_until_reset(self) -> None:
+        # Arrange
+        pid = PID(PIDConfig(kp=2.0, ki=5.0, max_fault_hold_s=0.005))
+        first = pid.step(ref=1.0, meas=0.0, dt=0.001)
+
+        # Act: 6 consecutive 1 ms NaN ticks (> 5 ms hold limit), then valid data returns
+        for _ in range(6):
+            out = pid.step(ref=1.0, meas=float("nan"), dt=0.001)
+            assert not out.valid
+            assert out.u == pytest.approx(first.u)
+
+        assert pid.state.fault_active
+        assert pid.state.fault_latched
+
+        # Good data returns: normal control resumes immediately, latch stays set for supervisor
+        resumed = pid.step(ref=1.0, meas=0.0, dt=0.001)
+        assert resumed.valid
+        assert math.isfinite(resumed.u)
+        assert not pid.state.fault_active
+        assert pid.state.fault_latched
+
+        # Explicit reset clears the latch
+        pid.reset()
+        assert not pid.state.fault_latched
+        assert pid.state.fault_count == 0

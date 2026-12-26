@@ -35,8 +35,13 @@ class PIDState:
     prev_meas: float | None = None
     last_error: float = 0.0
     last_u_raw: float = 0.0
+    last_u: float = 0.0
     last_dt: float = 0.0
     last_integral_delta: float = 0.0
+    fault_hold_s: float = 0.0
+    fault_active: bool = False
+    fault_latched: bool = False
+    fault_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -53,6 +58,7 @@ class PIDConfig:
     u_max: float | None = None
     kb: float = 0.0
     anti_windup: AntiWindupMode = "backcalc"
+    max_fault_hold_s: float = 0.005
 
 
 @dataclass(frozen=True)
@@ -66,6 +72,7 @@ class PIDOutput:
     d: float
     ff: float
     saturated: bool
+    valid: bool = True
 
 
 class PID:
@@ -106,11 +113,37 @@ class PID:
                 If None, backward difference (y_k - y_{k-1}) / dt is used (eq:pid_disc).
             ref_dot: Optional reference derivative for feedforward (K_f * ref_dot).
         """
-        if dt <= 0.0:
+        if not math.isfinite(dt) or dt <= 0.0:
             raise ValueError(f"dt must be positive, got {dt}")
 
         cfg = self.config
         st = self.state
+
+        inputs_finite = (
+            math.isfinite(ref)
+            and math.isfinite(meas)
+            and math.isfinite(ref_dot)
+            and (meas_dot is None or math.isfinite(meas_dot))
+        )
+        if not inputs_finite:
+            st.fault_count += 1
+            st.fault_active = True
+            st.fault_hold_s += dt
+            if st.fault_hold_s > cfg.max_fault_hold_s:
+                st.fault_latched = True
+            return PIDOutput(
+                u=st.last_u,
+                u_raw=st.last_u,
+                p=0.0,
+                i=st.integral,
+                d=st.d_filtered,
+                ff=0.0,
+                saturated=False,
+                valid=False,
+            )
+
+        st.fault_active = False
+        st.fault_hold_s = 0.0
 
         error = ref - meas
         p_term = cfg.kp * (cfg.beta * ref - meas)
@@ -162,6 +195,7 @@ class PID:
         st.prev_meas = meas
         st.last_error = error
         st.last_u_raw = u_raw
+        st.last_u = u
         st.last_dt = dt
         st.last_integral_delta = delta_i
 
@@ -173,6 +207,7 @@ class PID:
             d=d_term,
             ff=ff_term,
             saturated=saturated,
+            valid=True,
         )
 
     def notify_saturation(
@@ -239,9 +274,12 @@ class AttitudeRateController:
         enable_d_filter: bool = True,
     ) -> None:
         gains = params.gains if isinstance(params, Params) else params
+        max_hold = params.rates.max_fault_hold_s if isinstance(params, Params) else 0.005
         self.gains = gains
+        self.max_fault_hold_s = max_hold
         self.attitude_pids = [
-            PID(PIDConfig(kp=gains.attitude.kp[i], anti_windup="none")) for i in range(3)
+            PID(PIDConfig(kp=gains.attitude.kp[i], anti_windup="none", max_fault_hold_s=max_hold))
+            for i in range(3)
         ]
         self.rate_pids = [
             PID(
@@ -256,11 +294,17 @@ class AttitudeRateController:
                     ),
                     kb=gains.rate.kb[i],
                     anti_windup=anti_windup,
+                    max_fault_hold_s=max_hold,
                 )
             )
             for i in range(3)
         ]
         self.omega_ref = np.zeros(3, dtype=np.float64)
+        self.last_tau = np.zeros(3, dtype=np.float64)
+        self.fault_hold_s = 0.0
+        self.fault_active = False
+        self.fault_latched = False
+        self.fault_count = 0
 
     def reset(self) -> None:
         """Reset all loop integrators, D filters, and held references."""
@@ -269,6 +313,18 @@ class AttitudeRateController:
         for pid in self.rate_pids:
             pid.reset()
         self.omega_ref = np.zeros(3, dtype=np.float64)
+        self.last_tau = np.zeros(3, dtype=np.float64)
+        self.fault_hold_s = 0.0
+        self.fault_active = False
+        self.fault_latched = False
+        self.fault_count = 0
+
+    def _record_fault(self, dt: float) -> None:
+        self.fault_count += 1
+        self.fault_active = True
+        self.fault_hold_s += dt if (math.isfinite(dt) and dt > 0.0) else 0.001
+        if self.fault_hold_s > self.max_fault_hold_s:
+            self.fault_latched = True
 
     def update_attitude(
         self,
@@ -277,7 +333,15 @@ class AttitudeRateController:
         dt: float,
     ) -> np.ndarray:
         """Compute body-rate setpoint omega_ref from quaternion attitude error (eq:attq)."""
-        att_err = quaternion_attitude_error(est.q, q_ref)
+        if not math.isfinite(dt) or dt <= 0.0:
+            raise ValueError(f"dt must be positive, got {dt}")
+        q_ref_arr = np.asarray(q_ref, dtype=np.float64)
+        if not (bool(np.all(np.isfinite(est.q))) and bool(np.all(np.isfinite(q_ref_arr)))):
+            self._record_fault(dt)
+            return self.omega_ref.copy()
+        self.fault_active = False
+        self.fault_hold_s = 0.0
+        att_err = quaternion_attitude_error(est.q, q_ref_arr)
         self.omega_ref = np.array(
             [self.attitude_pids[i].step(float(att_err[i]), 0.0, dt).u for i in range(3)],
             dtype=np.float64,
@@ -292,11 +356,19 @@ class AttitudeRateController:
         omega_ref: np.ndarray | None = None,
     ) -> np.ndarray:
         """Compute body torque command tau from rate error (eq:rateloop)."""
+        if not math.isfinite(dt) or dt <= 0.0:
+            raise ValueError(f"dt must be positive, got {dt}")
         target = self.omega_ref if omega_ref is None else np.asarray(omega_ref, dtype=np.float64)
-        return np.array(
+        if not (bool(np.all(np.isfinite(est.omega))) and bool(np.all(np.isfinite(target)))):
+            self._record_fault(dt)
+            return self.last_tau.copy()
+        self.fault_active = False
+        self.fault_hold_s = 0.0
+        self.last_tau = np.array(
             [self.rate_pids[i].step(float(target[i]), float(est.omega[i]), dt).u for i in range(3)],
             dtype=np.float64,
         )
+        return self.last_tau.copy()
 
     def notify_saturation(
         self,
@@ -479,6 +551,19 @@ class CascadedController:
         a_feed = (
             np.zeros(3, dtype=np.float64) if a_ff is None else np.asarray(a_ff, dtype=np.float64)
         )
+        if not math.isfinite(dt) or dt <= 0.0:
+            raise ValueError(f"dt must be positive, got {dt}")
+        inputs_ok = (
+            bool(np.all(np.isfinite(est.p)))
+            and bool(np.all(np.isfinite(est.v)))
+            and bool(np.all(np.isfinite(p_t)))
+            and bool(np.all(np.isfinite(v_feed)))
+            and bool(np.all(np.isfinite(a_feed)))
+            and math.isfinite(float(yaw_ref))
+        )
+        if not inputs_ok:
+            self.inner._record_fault(dt)
+            return self.t_cmd, self.q_ref.copy()
 
         self.v_ref = np.array(
             [

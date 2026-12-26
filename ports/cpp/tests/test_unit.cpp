@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 
 #include "quadpoc/attitude.hpp"
 #include "quadpoc/controller.hpp"
@@ -256,6 +257,75 @@ void test_mahony_position_dropout_recovery() {
     check(pitch_deg < 1.0f, "mahony attitude recovers after pos dropout");
 }
 
+void test_fault_guards_nan_zero_dt_and_zero_kf_variance() {
+    const float nan_v = std::numeric_limits<float>::quiet_NaN();
+    const float inf_v = std::numeric_limits<float>::infinity();
+
+    // 1. PID: dt=0 and NaN hold last valid output, latch after 5 ms, recover on good data
+    quadpoc::PidConfig cfg{};
+    cfg.kp = 2.0f;
+    cfg.ki = 5.0f;
+    cfg.kd = 0.5f;
+    quadpoc::Pid pid{cfg};
+    const auto good1 = pid.step(1.0f, 0.2f, 0.001f);
+    check(good1.valid, "first PID step valid");
+
+    const auto bad_dt = pid.step(1.0f, 0.2f, 0.0f);
+    check(!bad_dt.valid && bad_dt.u == good1.u, "dt=0 holds last valid output");
+    check(!pid.state.fault_latched, "1 bad tick does not latch");
+
+    for (int k = 0; k < 6; ++k) {
+        const auto bad_nan = pid.step(1.0f, nan_v, 0.001f);
+        check(!bad_nan.valid && bad_nan.u == good1.u, "NaN holds last valid output");
+    }
+    check(pid.state.fault_active && pid.state.fault_latched, "sustained NaN latches fault");
+
+    const auto resumed = pid.step(1.0f, 0.2f, 0.001f);
+    check(resumed.valid && std::isfinite(resumed.u), "PID resumes cleanly after NaN");
+    check(!pid.state.fault_active && pid.state.fault_latched, "latch remains set for supervisor");
+    pid.reset();
+    check(!pid.state.fault_latched, "reset clears fault latch");
+
+    // 2. MahonyEstimator: NaN gyro holds state, latches after 5 ms, recovers on good data
+    const auto& p = quadpoc::kDefaultParams;
+    quadpoc::MahonyEstimator est(p, true);
+    est.reset({0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f, 0.0f});
+    quadpoc::SensorMeasurement good_meas{};
+    good_meas.gyro = {0.05f, -0.02f, 0.01f};
+    good_meas.accel = {0.0f, 0.0f, p.vehicle.gravity};
+    good_meas.yaw = 0.0f;
+    good_meas.pos = quadpoc::Vec3{0.0f, 0.0f, 1.0f};
+    const auto s0 = est.update(good_meas, 0.001f);
+    for (int k = 1; k <= 6; ++k) {
+        quadpoc::SensorMeasurement bad_meas = good_meas;
+        bad_meas.t = static_cast<float>(k) * 0.001f;
+        bad_meas.gyro = {nan_v, 0.0f, 0.0f};
+        bad_meas.pos = std::nullopt;
+        const auto held = est.update(bad_meas, 0.001f);
+        check(held.q == s0.q, "Mahony holds quaternion on NaN");
+    }
+    check(est.fault_latched, "Mahony latches fault after > 5 ms");
+    const auto s_ok = est.update(good_meas, 0.001f);
+    check(std::isfinite(s_ok.q[0]) && !est.fault_active && est.fault_latched, "Mahony recovers");
+
+    // 3. Mixer: NaN input marks invalid without outputting NaN or cutting motors to zero
+    const auto m_bad = quadpoc::mix(nan_v, {0.0f, inf_v, 0.0f}, p.vehicle, true);
+    check(!m_bad.valid, "mixer marks non-finite wrench invalid");
+    for (std::size_t i = 0; i < 4; ++i) {
+        check(std::isfinite(m_bad.omega_cmd[i]) && m_bad.omega_cmd[i] > 0.0f, "mixer safe omega");
+    }
+
+    // 4. PositionVelocityKf: zero variance does not divide by zero
+    quadpoc::PositionVelocityKf kf0(0.0f, 0.0f, 0.0f);
+    kf0.update_position({1.0f, 2.0f, 3.0f});
+    kf0.update_position({1.0f, 2.0f, 3.0f});
+    kf0.update_velocity({0.1f, 0.2f, 0.3f});
+    kf0.update_velocity({0.1f, 0.2f, 0.3f});
+    for (std::size_t i = 0; i < 3; ++i) {
+        check(std::isfinite(kf0.p[i]) && std::isfinite(kf0.v[i]), "zero-var KF stays finite");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -266,6 +336,7 @@ int main() {
     test_shortest_path_and_thrust_vector_controls();
     test_velocity_kf_and_accel_tilt();
     test_mahony_position_dropout_recovery();
-    std::printf("C++ unit tests: 7/7 passed\n");
+    test_fault_guards_nan_zero_dt_and_zero_kf_variance();
+    std::printf("C++ unit tests: 8/8 passed\n");
     return 0;
 }

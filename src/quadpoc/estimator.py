@@ -171,6 +171,10 @@ class KalmanAttitudeFilter1D:
         innov = float(accel_angle) - float(x_pred[0])
         r_val = self.r_meas if r_meas is None else float(r_meas)
         s_val = float(P_pred[0, 0]) + r_val
+        if not math.isfinite(s_val) or s_val <= 1e-12:
+            self.x = x_pred
+            self.P = P_pred
+            return self.angle, self.bias
         K = P_pred[:, 0] / s_val
         self.x = x_pred + K * innov
         eye_kh = np.eye(2, dtype=np.float64) - np.outer(K, np.array([1.0, 0.0]))
@@ -226,6 +230,8 @@ class PositionVelocityKF:
         for i in range(3):
             P_i = self.P[i]
             s_val = float(P_i[0, 0]) + self.r_pos
+            if not math.isfinite(s_val) or s_val <= 1e-12:
+                continue
             k0 = float(P_i[0, 0]) / s_val
             k1 = float(P_i[1, 0]) / s_val
             innov = float(z[i]) - float(self.p[i])
@@ -240,6 +246,8 @@ class PositionVelocityKF:
         for i in range(3):
             P_i = self.P[i]
             s_val = float(P_i[1, 1]) + self.r_vel
+            if not math.isfinite(s_val) or s_val <= 1e-12:
+                continue
             k0 = float(P_i[0, 1]) / s_val
             k1 = float(P_i[1, 1]) / s_val
             innov = float(z[i]) - float(self.v[i])
@@ -333,11 +341,29 @@ class KinematicAccelTracker:
             xp = F @ self.x[i]
             Pp = F @ self.P[i] @ F.T + Q
             s_val = float(Pp[0, 0]) + self.r_pos
+            if not math.isfinite(s_val) or s_val <= 1e-12:
+                self.x[i] = xp
+                self.P[i] = Pp
+                continue
             K = Pp[:, 0] / s_val
             self.x[i] = xp + K * (float(z[i]) - float(xp[0]))
             eye_kh = np.eye(3, dtype=np.float64) - np.outer(K, np.array([1.0, 0.0, 0.0]))
             self.P[i] = eye_kh @ Pp
         return self.accel
+
+
+def _measurement_is_finite(meas: SensorMeasurement) -> bool:
+    if not (
+        math.isfinite(meas.t)
+        and bool(np.all(np.isfinite(meas.gyro)))
+        and bool(np.all(np.isfinite(meas.accel)))
+    ):
+        return False
+    if meas.yaw is not None and not math.isfinite(meas.yaw):
+        return False
+    if meas.pos is not None and not bool(np.all(np.isfinite(meas.pos))):
+        return False
+    return not (meas.vel is not None and not bool(np.all(np.isfinite(meas.vel))))
 
 
 class ComplementaryEstimator:
@@ -354,21 +380,59 @@ class ComplementaryEstimator:
             pos_std=params.sensors.pos_noise_std,
             vel_std=params.sensors.vel_noise_std,
         )
+        self.max_fault_hold_s = params.rates.max_fault_hold_s
+        self.fault_hold_s = 0.0
+        self.fault_active = False
+        self.fault_latched = False
+        self.fault_count = 0
+        self._last_est = StateEstimate(
+            p=np.zeros(3, dtype=np.float64),
+            v=np.zeros(3, dtype=np.float64),
+            q=np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64),
+            omega=np.zeros(3, dtype=np.float64),
+        )
 
     def reset(self, initial_state: RigidBodyState | None = None) -> None:
+        self.fault_hold_s = 0.0
+        self.fault_active = False
+        self.fault_latched = False
+        self.fault_count = 0
         if initial_state is None:
             self.roll_filter.reset(0.0)
             self.pitch_filter.reset(0.0)
             self.yaw = 0.0
             self.pos_kf.reset()
+            self._last_est = StateEstimate(
+                p=np.zeros(3, dtype=np.float64),
+                v=np.zeros(3, dtype=np.float64),
+                q=np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64),
+                omega=np.zeros(3, dtype=np.float64),
+            )
         else:
             phi, theta, psi = quat_to_euler(initial_state.q)
             self.roll_filter.reset(float(phi))
             self.pitch_filter.reset(float(theta))
             self.yaw = float(psi)
             self.pos_kf.reset(initial_state.p, initial_state.v)
+            self._last_est = StateEstimate(
+                p=initial_state.p.copy(),
+                v=initial_state.v.copy(),
+                q=quat_normalize(initial_state.q.copy()),
+                omega=initial_state.omega.copy(),
+            )
 
     def update(self, meas: SensorMeasurement, dt: float) -> StateEstimate:
+        if not math.isfinite(dt) or dt <= 0.0:
+            raise ValueError(f"dt must be positive, got {dt}")
+        if not _measurement_is_finite(meas):
+            self.fault_count += 1
+            self.fault_active = True
+            self.fault_hold_s += dt
+            if self.fault_hold_s > self.max_fault_hold_s:
+                self.fault_latched = True
+            return self._last_est
+        self.fault_active = False
+        self.fault_hold_s = 0.0
         phi_acc, theta_acc = accel_tilt_angles(meas.accel)
         phi = self.roll_filter.update(float(meas.gyro[0]), phi_acc, dt)
         theta = self.pitch_filter.update(float(meas.gyro[1]), theta_acc, dt)
@@ -385,12 +449,13 @@ class ComplementaryEstimator:
         if meas.vel is not None:
             self.pos_kf.update_velocity(meas.vel)
 
-        return StateEstimate(
+        self._last_est = StateEstimate(
             p=self.pos_kf.p.copy(),
             v=self.pos_kf.v.copy(),
             q=q_hat,
             omega=meas.gyro.copy(),
         )
+        return self._last_est
 
 
 class MahonyEstimator:
@@ -426,20 +491,58 @@ class MahonyEstimator:
             pos_std=params.sensors.pos_noise_std,
             vel_std=params.sensors.vel_noise_std,
         )
+        self.max_fault_hold_s = params.rates.max_fault_hold_s
+        self.fault_hold_s = 0.0
+        self.fault_active = False
+        self.fault_latched = False
+        self.fault_count = 0
+        self._last_est = StateEstimate(
+            p=np.zeros(3, dtype=np.float64),
+            v=np.zeros(3, dtype=np.float64),
+            q=self.q.copy(),
+            omega=np.zeros(3, dtype=np.float64),
+        )
 
     def reset(self, initial_state: RigidBodyState | None = None) -> None:
         self.bias = np.zeros(3, dtype=np.float64)
+        self.fault_hold_s = 0.0
+        self.fault_active = False
+        self.fault_latched = False
+        self.fault_count = 0
         if initial_state is None:
             self.q = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64)
             self.accel_tracker.reset()
             self.pos_kf.reset()
+            self._last_est = StateEstimate(
+                p=np.zeros(3, dtype=np.float64),
+                v=np.zeros(3, dtype=np.float64),
+                q=self.q.copy(),
+                omega=np.zeros(3, dtype=np.float64),
+            )
         else:
             self.q = quat_normalize(initial_state.q.copy())
             self.accel_tracker.reset(initial_state.p, initial_state.v)
             self.pos_kf.reset(initial_state.p, initial_state.v)
+            self._last_est = StateEstimate(
+                p=initial_state.p.copy(),
+                v=initial_state.v.copy(),
+                q=self.q.copy(),
+                omega=initial_state.omega.copy(),
+            )
 
     def update(self, meas: SensorMeasurement, dt: float) -> StateEstimate:
         """Advance Mahony attitude + bias estimate and translational KF (eq:mahony)."""
+        if not math.isfinite(dt) or dt <= 0.0:
+            raise ValueError(f"dt must be positive, got {dt}")
+        if not _measurement_is_finite(meas):
+            self.fault_count += 1
+            self.fault_active = True
+            self.fault_hold_s += dt
+            if self.fault_hold_s > self.max_fault_hold_s:
+                self.fault_latched = True
+            return self._last_est
+        self.fault_active = False
+        self.fault_hold_s = 0.0
         g = self.params.vehicle.gravity
         R_hat = quat_to_R(self.q)
 
@@ -487,12 +590,13 @@ class MahonyEstimator:
         if meas.vel is not None:
             self.pos_kf.update_velocity(meas.vel)
 
-        return StateEstimate(
+        self._last_est = StateEstimate(
             p=self.pos_kf.p.copy(),
             v=self.pos_kf.v.copy(),
             q=self.q.copy(),
             omega=omega_hat,
         )
+        return self._last_est
 
 
 class ComplementaryKFEstimator:
@@ -547,6 +651,17 @@ class ComplementaryKFEstimator:
             pos_std=sp.pos_noise_std,
             vel_std=sp.vel_noise_std,
         )
+        self.max_fault_hold_s = params.rates.max_fault_hold_s
+        self.fault_hold_s = 0.0
+        self.fault_active = False
+        self.fault_latched = False
+        self.fault_count = 0
+        self._last_est = StateEstimate(
+            p=np.zeros(3, dtype=np.float64),
+            v=np.zeros(3, dtype=np.float64),
+            q=np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64),
+            omega=np.zeros(3, dtype=np.float64),
+        )
 
     @property
     def bias(self) -> np.ndarray:
@@ -554,12 +669,22 @@ class ComplementaryKFEstimator:
         return np.array([self.roll_kf.bias, self.pitch_kf.bias, 0.0], dtype=np.float64)
 
     def reset(self, initial_state: RigidBodyState | None = None) -> None:
+        self.fault_hold_s = 0.0
+        self.fault_active = False
+        self.fault_latched = False
+        self.fault_count = 0
         if initial_state is None:
             self.roll_kf.reset(0.0, 0.0)
             self.pitch_kf.reset(0.0, 0.0)
             self.yaw = 0.0
             self.accel_tracker.reset()
             self.pos_kf.reset()
+            self._last_est = StateEstimate(
+                p=np.zeros(3, dtype=np.float64),
+                v=np.zeros(3, dtype=np.float64),
+                q=np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64),
+                omega=np.zeros(3, dtype=np.float64),
+            )
         else:
             phi, theta, psi = quat_to_euler(initial_state.q)
             self.roll_kf.reset(float(phi), 0.0)
@@ -567,8 +692,25 @@ class ComplementaryKFEstimator:
             self.yaw = float(psi)
             self.accel_tracker.reset(initial_state.p, initial_state.v)
             self.pos_kf.reset(initial_state.p, initial_state.v)
+            self._last_est = StateEstimate(
+                p=initial_state.p.copy(),
+                v=initial_state.v.copy(),
+                q=quat_normalize(initial_state.q.copy()),
+                omega=initial_state.omega.copy(),
+            )
 
     def update(self, meas: SensorMeasurement, dt: float) -> StateEstimate:
+        if not math.isfinite(dt) or dt <= 0.0:
+            raise ValueError(f"dt must be positive, got {dt}")
+        if not _measurement_is_finite(meas):
+            self.fault_count += 1
+            self.fault_active = True
+            self.fault_hold_s += dt
+            if self.fault_hold_s > self.max_fault_hold_s:
+                self.fault_latched = True
+            return self._last_est
+        self.fault_active = False
+        self.fault_hold_s = 0.0
         if self.use_pos_aiding:
             if meas.pos is not None:
                 self.accel_tracker.update(meas.pos, meas.t, self.params.rates.dt_position)
@@ -602,9 +744,10 @@ class ComplementaryKFEstimator:
         if meas.vel is not None:
             self.pos_kf.update_velocity(meas.vel)
 
-        return StateEstimate(
+        self._last_est = StateEstimate(
             p=self.pos_kf.p.copy(),
             v=self.pos_kf.v.copy(),
             q=q_hat,
             omega=omega_hat,
         )
+        return self._last_est

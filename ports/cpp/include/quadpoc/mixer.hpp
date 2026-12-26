@@ -19,6 +19,7 @@ struct MixerOutput {
     float thrust_achieved;
     Vec3 tau_achieved;
     bool saturated;
+    bool valid{true};
 };
 
 namespace detail {
@@ -110,6 +111,23 @@ inline MixerOutput mix(
     const VehicleParams& veh,
     bool desaturate = true
 ) noexcept {
+    if (!std::isfinite(thrust) || !std::isfinite(tau[0]) || !std::isfinite(tau[1]) ||
+        !std::isfinite(tau[2])) {
+        const float t_min = veh.t_min_per_motor();
+        const float t_max = veh.t_max_per_motor();
+        const float t_hover = std::clamp(0.25f * veh.hover_thrust(), t_min, t_max);
+        const std::array<float, 4> thrusts{t_hover, t_hover, t_hover, t_hover};
+        const float w_hover = std::sqrt(std::max(t_hover, 0.0f) / veh.k_t);
+        const auto achieved = thrusts_to_wrench(thrusts, veh);
+        return MixerOutput{
+            {w_hover, w_hover, w_hover, w_hover},
+            thrusts,
+            achieved.first,
+            achieved.second,
+            true,
+            false,
+        };
+    }
     const float a = veh.a();
     const float k = veh.kappa();
     const float c_coll = 0.25f * thrust;
@@ -185,7 +203,7 @@ inline MixerOutput mix(
         std::sqrt(std::max(thrusts[3], 0.0f) * inv_kt),
     };
     const auto achieved = thrusts_to_wrench(thrusts, veh);
-    return MixerOutput{omega_cmd, thrusts, achieved.first, achieved.second, saturated};
+    return MixerOutput{omega_cmd, thrusts, achieved.first, achieved.second, saturated, true};
 }
 
 }  // namespace quadpoc

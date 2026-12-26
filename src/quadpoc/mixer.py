@@ -12,6 +12,7 @@ Pure function of (T, tau, params) with no internal state so it ports directly to
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 
 import numpy as np
 
@@ -34,6 +35,7 @@ class MixerOutput:
     thrust_achieved: float
     tau_achieved: np.ndarray
     saturated: bool
+    valid: bool = True
 
 
 def inverse_mixing_matrix(params: Params | VehicleParams) -> np.ndarray:
@@ -94,6 +96,23 @@ def mix(
     """
     veh = _vehicle(params)
     tau_arr = np.asarray(tau, dtype=np.float64)
+    if not (math.isfinite(float(T)) and bool(np.all(np.isfinite(tau_arr)))):
+        t_hover = veh.hover_thrust_per_motor
+        thrusts = np.clip(
+            np.full(4, t_hover, dtype=np.float64),
+            veh.k_t * (veh.omega_min**2),
+            veh.t_max_per_motor,
+        )
+        omega_cmd = np.sqrt(np.maximum(thrusts, 0.0) / veh.k_t)
+        achieved = mixing_matrix(veh) @ thrusts
+        return MixerOutput(
+            omega_cmd=omega_cmd,
+            thrusts=thrusts,
+            thrust_achieved=float(achieved[0]),
+            tau_achieved=achieved[1:4].copy(),
+            saturated=True,
+            valid=False,
+        )
     wrench_des = np.array(
         [float(T), float(tau_arr[0]), float(tau_arr[1]), float(tau_arr[2])], dtype=np.float64
     )

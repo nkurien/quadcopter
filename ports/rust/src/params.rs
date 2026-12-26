@@ -93,6 +93,7 @@ pub struct RatesParams {
     pub dt_attitude: f32,
     pub dt_position: f32,
     pub latency_s: f32,
+    pub max_fault_hold_s: f32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -157,6 +158,7 @@ pub const DEFAULT_PARAMS: Params = Params {
         dt_attitude: 0.002_f32,
         dt_position: 0.01_f32,
         latency_s: 0.003_f32,
+        max_fault_hold_s: 0.005_f32,
     },
     estimator: EstimatorParams {
         mahony_kp: 2.0_f32,

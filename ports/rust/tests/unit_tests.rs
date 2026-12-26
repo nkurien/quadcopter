@@ -332,3 +332,89 @@ fn mahony_decays_a_ext_on_position_dropout() {
         "attitude corrupted after pos dropout: {pitch_deg} deg"
     );
 }
+
+#[test]
+fn fault_guards_handle_nan_zero_dt_subnormals_and_zero_kf_variance() {
+    // 1. no_std math NaN propagation and subnormal sqrtf
+    assert!(atan2f(1.0, f32::NAN).is_nan());
+    assert!(atan2f(f32::NAN, f32::NAN).is_nan());
+    assert!(asinf(f32::NAN).is_nan());
+    assert!(sqrtf(f32::NAN).is_nan());
+    let sub = 1e-40_f32;
+    let rel_err = (sqrtf(sub) - sub.sqrt()).abs() / sub.sqrt();
+    assert!(rel_err < 1e-5, "subnormal sqrtf rel_err={rel_err}");
+
+    // 2. PID: dt=0 and NaN hold last valid output, latch after 5 ms, and recover on good data
+    let mut cfg = PidConfig::new(2.0);
+    cfg.ki = 5.0;
+    cfg.kd = 0.5;
+    let mut pid = Pid::new(cfg);
+    let good1 = pid.step(1.0, 0.2, 0.001, None, 0.0);
+    assert!(good1.valid);
+
+    let bad_dt = pid.step(1.0, 0.2, 0.0, None, 0.0);
+    assert!(!bad_dt.valid);
+    assert_eq!(bad_dt.u, good1.u);
+    assert!(!pid.state.fault_latched);
+
+    for _ in 0..6 {
+        let bad_nan = pid.step(1.0, f32::NAN, 0.001, None, 0.0);
+        assert!(!bad_nan.valid);
+        assert_eq!(bad_nan.u, good1.u);
+    }
+    assert!(pid.state.fault_active);
+    assert!(pid.state.fault_latched);
+
+    let resumed = pid.step(1.0, 0.2, 0.001, None, 0.0);
+    assert!(resumed.valid && resumed.u.is_finite());
+    assert!(!pid.state.fault_active);
+    assert!(pid.state.fault_latched);
+    pid.reset();
+    assert!(!pid.state.fault_latched);
+
+    // 3. MahonyEstimator: NaN gyro holds state, latches after 5 ms, recovers on good data
+    let p = DEFAULT_PARAMS;
+    let mut est = MahonyEstimator::new(p, true);
+    est.reset([0.0, 0.0, 1.0], [0.0; 3], [1.0, 0.0, 0.0, 0.0]);
+    let good_meas = SensorMeasurement {
+        t: 0.0,
+        gyro: [0.05, -0.02, 0.01],
+        accel: [0.0, 0.0, p.vehicle.gravity],
+        yaw: Some(0.0),
+        pos: Some([0.0, 0.0, 1.0]),
+        vel: None,
+    };
+    let s0 = est.update(&good_meas, 0.001);
+    for k in 1..=6 {
+        let bad = est.update(
+            &SensorMeasurement {
+                t: (k as f32) * 0.001,
+                gyro: [f32::NAN, 0.0, 0.0],
+                accel: [0.0, 0.0, p.vehicle.gravity],
+                yaw: Some(0.0),
+                pos: None,
+                vel: None,
+            },
+            0.001,
+        );
+        assert_eq!(bad.q, s0.q);
+    }
+    assert!(est.fault_latched);
+    let s_ok = est.update(&good_meas, 0.001);
+    assert!(s_ok.q.iter().all(|v| v.is_finite()));
+    assert!(!est.fault_active && est.fault_latched);
+
+    // 4. Mixer: NaN input marks invalid without cutting motors to zero
+    let m_bad = mix(f32::NAN, [0.0, f32::INFINITY, 0.0], &p.vehicle, true);
+    assert!(!m_bad.valid);
+    assert!(m_bad.omega_cmd.iter().all(|&w| w.is_finite() && w > 0.0));
+
+    // 5. PositionVelocityKf: zero variance does not divide by zero
+    let mut kf0 = PositionVelocityKf::new(0.0, 0.0, 0.0);
+    kf0.update_position([1.0, 2.0, 3.0]);
+    kf0.update_position([1.0, 2.0, 3.0]);
+    kf0.update_velocity([0.1, 0.2, 0.3]);
+    kf0.update_velocity([0.1, 0.2, 0.3]);
+    assert!(kf0.p.iter().all(|v| v.is_finite()));
+    assert!(kf0.v.iter().all(|v| v.is_finite()));
+}

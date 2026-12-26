@@ -178,3 +178,15 @@ class TestOpenLoopActuatorChain:
         # Assert
         assert euler[0] > 0.0
         assert state.p[1] < 0.0
+
+    def test_non_finite_wrench_marks_invalid_without_cutting_motors_to_zero(
+        self,
+        params: Params,
+    ) -> None:
+        # Arrange / Act
+        out = mix(float("nan"), np.array([0.0, float("inf"), 0.0]), params)
+
+        # Assert: never outputs NaN and never silently cuts motors to zero
+        assert not out.valid
+        assert np.all(np.isfinite(out.omega_cmd))
+        assert np.all(out.omega_cmd > 0.0)

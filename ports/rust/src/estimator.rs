@@ -21,6 +21,23 @@ pub struct SensorMeasurement {
     pub vel: Option<Vec3>,
 }
 
+const KF_MIN_S: f32 = 1e-7;
+
+#[inline]
+fn vec3_finite(v: Vec3) -> bool {
+    v[0].is_finite() && v[1].is_finite() && v[2].is_finite()
+}
+
+#[inline]
+fn meas_is_finite(meas: &SensorMeasurement) -> bool {
+    meas.t.is_finite()
+        && vec3_finite(meas.gyro)
+        && vec3_finite(meas.accel)
+        && meas.yaw.is_none_or(f32::is_finite)
+        && meas.pos.is_none_or(vec3_finite)
+        && meas.vel.is_none_or(vec3_finite)
+}
+
 /// Roll and pitch from body-frame specific force under static balance (eq:accangle).
 #[inline]
 pub fn accel_tilt_angles(accel: Vec3) -> (f32, f32) {
@@ -61,6 +78,9 @@ impl PositionVelocityKf {
     }
 
     pub fn predict(&mut self, a_world: Vec3, dt: f32) {
+        if !dt.is_finite() || dt <= 0.0 || !vec3_finite(a_world) {
+            return;
+        }
         let dt2 = dt * dt;
         let g0 = 0.5 * dt2;
         let g1 = dt;
@@ -88,12 +108,18 @@ impl PositionVelocityKf {
     }
 
     pub fn update_position(&mut self, pos_meas: Vec3) {
+        if !vec3_finite(pos_meas) {
+            return;
+        }
         for (i, &z_i) in pos_meas.iter().enumerate() {
             let p00 = self.cov[i][0][0];
             let p01 = self.cov[i][0][1];
             let p10 = self.cov[i][1][0];
             let p11 = self.cov[i][1][1];
             let s_val = p00 + self.r_pos;
+            if !s_val.is_finite() || s_val <= KF_MIN_S {
+                continue;
+            }
             let k0 = p00 / s_val;
             let k1 = p10 / s_val;
             let innov = z_i - self.p[i];
@@ -107,12 +133,18 @@ impl PositionVelocityKf {
     }
 
     pub fn update_velocity(&mut self, vel_meas: Vec3) {
+        if !vec3_finite(vel_meas) {
+            return;
+        }
         for (i, &z_i) in vel_meas.iter().enumerate() {
             let p00 = self.cov[i][0][0];
             let p01 = self.cov[i][0][1];
             let p10 = self.cov[i][1][0];
             let p11 = self.cov[i][1][1];
             let s_val = p11 + self.r_vel;
+            if !s_val.is_finite() || s_val <= KF_MIN_S {
+                continue;
+            }
             let k0 = p01 / s_val;
             let k1 = p11 / s_val;
             let innov = z_i - self.v[i];
@@ -244,6 +276,11 @@ impl KinematicAccelTracker {
             }
 
             let s_val = pp[0][0] + self.r_pos;
+            if !s_val.is_finite() || s_val <= KF_MIN_S {
+                self.x[axis] = xp;
+                self.cov[axis] = pp;
+                continue;
+            }
             let k = [pp[0][0] / s_val, pp[1][0] / s_val, pp[2][0] / s_val];
             let innov = z_axis - xp[0];
             for r in 0..3 {
@@ -270,6 +307,11 @@ pub struct MahonyEstimator {
     pub bias: Vec3,
     pub accel_tracker: KinematicAccelTracker,
     pub pos_kf: PositionVelocityKf,
+    pub last_estimate: StateEstimate,
+    pub fault_hold_s: f32,
+    pub fault_active: bool,
+    pub fault_latched: bool,
+    pub fault_count: u32,
 }
 
 impl MahonyEstimator {
@@ -291,6 +333,11 @@ impl MahonyEstimator {
                 ep.pos_noise_std,
                 ep.vel_noise_std,
             ),
+            last_estimate: StateEstimate::default(),
+            fault_hold_s: 0.0,
+            fault_active: false,
+            fault_latched: false,
+            fault_count: 0,
         }
     }
 
@@ -299,9 +346,35 @@ impl MahonyEstimator {
         self.bias = [0.0; 3];
         self.accel_tracker.reset(p0, v0);
         self.pos_kf.reset(p0, v0);
+        self.last_estimate = StateEstimate {
+            p: p0,
+            v: v0,
+            q: self.q,
+            omega: [0.0; 3],
+        };
+        self.fault_hold_s = 0.0;
+        self.fault_active = false;
+        self.fault_latched = false;
+        self.fault_count = 0;
     }
 
     pub fn update(&mut self, meas: &SensorMeasurement, dt: f32) -> StateEstimate {
+        if !dt.is_finite() || dt <= 0.0 || !meas_is_finite(meas) {
+            let dt_step = if dt.is_finite() && dt > 0.0 {
+                dt
+            } else {
+                self.params.rates.dt_imu
+            };
+            self.fault_count = self.fault_count.saturating_add(1);
+            self.fault_active = true;
+            self.fault_hold_s += dt_step;
+            if self.fault_hold_s > self.params.rates.max_fault_hold_s {
+                self.fault_latched = true;
+            }
+            return self.last_estimate;
+        }
+        self.fault_active = false;
+        self.fault_hold_s = 0.0;
         let g = self.params.vehicle.gravity;
         let ep = self.params.estimator;
         let r_hat = quat_to_r(self.q);
@@ -385,11 +458,12 @@ impl MahonyEstimator {
             self.pos_kf.update_velocity(vel);
         }
 
-        StateEstimate {
+        self.last_estimate = StateEstimate {
             p: self.pos_kf.p,
             v: self.pos_kf.v,
             q: self.q,
             omega: omega_hat,
-        }
+        };
+        self.last_estimate
     }
 }

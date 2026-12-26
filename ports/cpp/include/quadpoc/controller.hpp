@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <optional>
 #include <tuple>
 #include <utility>
@@ -77,20 +78,41 @@ inline std::tuple<float, Quat, Mat3> thrust_vector_to_attitude(
     return {thrust, r_to_quat(r_des), r_des};
 }
 
+namespace detail {
+
+inline bool vec3_finite(const Vec3& v) noexcept {
+    return std::isfinite(v[0]) && std::isfinite(v[1]) && std::isfinite(v[2]);
+}
+
+inline bool quat_finite(const Quat& q) noexcept {
+    return std::isfinite(q[0]) && std::isfinite(q[1]) && std::isfinite(q[2]) && std::isfinite(q[3]);
+}
+
+}  // namespace detail
+
 class AttitudeRateController {
 public:
     std::array<Pid, 3> attitude_pids{};
     std::array<Pid, 3> rate_pids{};
     Vec3 omega_ref{0.0f, 0.0f, 0.0f};
+    Vec3 last_tau{0.0f, 0.0f, 0.0f};
+    float max_fault_hold_s{0.005f};
+    float fault_hold_s{0.0f};
+    bool fault_active{false};
+    bool fault_latched{false};
+    std::uint32_t fault_count{0};
 
     explicit AttitudeRateController(
         const GainsParams& gains,
-        AntiWindupMode anti_windup = AntiWindupMode::Backcalc
-    ) noexcept {
+        AntiWindupMode anti_windup = AntiWindupMode::Backcalc,
+        float fault_hold_limit_s = 0.005f
+    ) noexcept
+        : max_fault_hold_s(fault_hold_limit_s) {
         for (std::size_t i = 0; i < 3; ++i) {
             PidConfig a_cfg{};
             a_cfg.kp = gains.attitude.kp[i];
             a_cfg.anti_windup = AntiWindupMode::None;
+            a_cfg.max_fault_hold_s = fault_hold_limit_s;
             attitude_pids[i] = Pid{a_cfg};
 
             PidConfig r_cfg{};
@@ -102,6 +124,7 @@ public:
             }
             r_cfg.kb = gains.rate.kb[i];
             r_cfg.anti_windup = anti_windup;
+            r_cfg.max_fault_hold_s = fault_hold_limit_s;
             rate_pids[i] = Pid{r_cfg};
         }
     }
@@ -114,9 +137,33 @@ public:
             p.reset();
         }
         omega_ref = {0.0f, 0.0f, 0.0f};
+        last_tau = {0.0f, 0.0f, 0.0f};
+        fault_hold_s = 0.0f;
+        fault_active = false;
+        fault_latched = false;
+        fault_count = 0;
+    }
+
+    void record_fault(float dt) noexcept {
+        const float dt_step = (std::isfinite(dt) && dt > 0.0f) ? dt : 0.001f;
+        if (fault_count < 0xFFFFFFFFu) {
+            ++fault_count;
+        }
+        fault_active = true;
+        fault_hold_s += dt_step;
+        if (fault_hold_s > max_fault_hold_s) {
+            fault_latched = true;
+        }
     }
 
     Vec3 update_attitude(const StateEstimate& est, const Quat& q_ref, float dt) noexcept {
+        if (!std::isfinite(dt) || dt <= 0.0f || !detail::quat_finite(est.q) ||
+            !detail::quat_finite(q_ref)) {
+            record_fault(dt);
+            return omega_ref;
+        }
+        fault_active = false;
+        fault_hold_s = 0.0f;
         const Vec3 err = quaternion_attitude_error(est.q, q_ref);
         for (std::size_t i = 0; i < 3; ++i) {
             omega_ref[i] = attitude_pids[i].step(err[i], 0.0f, dt).u;
@@ -130,10 +177,18 @@ public:
         std::optional<Vec3> omega_ref_override = std::nullopt
     ) noexcept {
         const Vec3 target = omega_ref_override.value_or(omega_ref);
+        if (!std::isfinite(dt) || dt <= 0.0f || !detail::vec3_finite(est.omega) ||
+            !detail::vec3_finite(target)) {
+            record_fault(dt);
+            return last_tau;
+        }
+        fault_active = false;
+        fault_hold_s = 0.0f;
         Vec3 tau{};
         for (std::size_t i = 0; i < 3; ++i) {
             tau[i] = rate_pids[i].step(target[i], est.omega[i], dt).u;
         }
+        last_tau = tau;
         return tau;
     }
 
@@ -167,7 +222,9 @@ public:
         const Params& p,
         AntiWindupMode anti_windup = AntiWindupMode::Backcalc
     ) noexcept
-        : params(p), inner(p.gains, anti_windup), t_cmd(p.vehicle.hover_thrust()) {
+        : params(p),
+          inner(p.gains, anti_windup, p.rates.max_fault_hold_s),
+          t_cmd(p.vehicle.hover_thrust()) {
         for (std::size_t i = 0; i < 3; ++i) {
             PidConfig p_cfg{};
             p_cfg.kp = p.gains.position.kp[i];
@@ -203,6 +260,11 @@ public:
         float yaw_ref,
         float dt
     ) noexcept {
+        if (!std::isfinite(dt) || dt <= 0.0f || !detail::vec3_finite(est.p) ||
+            !detail::vec3_finite(est.v) || !detail::vec3_finite(p_ref) || !std::isfinite(yaw_ref)) {
+            inner.record_fault(dt);
+            return {t_cmd, q_ref};
+        }
         for (std::size_t i = 0; i < 3; ++i) {
             v_ref[i] = position_pids[i].step(p_ref[i], est.p[i], dt).u;
             a_des[i] = velocity_pids[i].step(v_ref[i], est.v[i], dt).u;

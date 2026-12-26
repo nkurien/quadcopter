@@ -466,3 +466,83 @@ class TestPositionAidingDropout:
         # Assert: survives dropout + reconnect without flip or reconnect spike
         assert float(np.max(np.abs(e_true))) < 55.0
         assert late_err_deg < 6.0
+
+
+class TestEstimatorFaultHandling:
+    """Non-finite sensor rejection, bounded hold latch, and zero-variance KF guard (P0.3)."""
+
+    @pytest.mark.parametrize("estimator_kind", ["mahony", "kf", "complementary"])
+    def test_nan_imu_sample_holds_state_latches_after_5ms_and_recovers(
+        self,
+        params: Params,
+        estimator_kind: str,
+    ) -> None:
+        # Arrange
+        if estimator_kind == "mahony":
+            est = MahonyEstimator(params)
+        elif estimator_kind == "kf":
+            est = ComplementaryKFEstimator(params)
+        else:
+            est = ComplementaryEstimator(params)
+        est.reset(RigidBodyState.hover(p=(0.0, 0.0, 1.0)))
+        good_meas = SensorMeasurement(
+            t=0.0,
+            gyro=np.array([0.05, -0.02, 0.01]),
+            accel=np.array([0.0, 0.0, params.vehicle.gravity]),
+            yaw=0.0,
+            pos=np.array([0.0, 0.0, 1.0]),
+        )
+        valid_out = est.update(good_meas, 0.001)
+
+        # Act: 1 ms NaN sample stays unlatched; 6 ms (> 5 ms) latches fault
+        nan_meas = SensorMeasurement(
+            t=0.001,
+            gyro=np.array([float("nan"), 0.0, 0.0]),
+            accel=np.array([0.0, 0.0, params.vehicle.gravity]),
+            yaw=0.0,
+        )
+        held1 = est.update(nan_meas, 0.001)
+        assert est.fault_active
+        assert not est.fault_latched
+        np.testing.assert_array_equal(held1.q, valid_out.q)
+        np.testing.assert_array_equal(held1.omega, valid_out.omega)
+
+        for k in range(2, 7):
+            held = est.update(
+                SensorMeasurement(
+                    t=k * 0.001,
+                    gyro=np.array([float("nan"), 0.0, 0.0]),
+                    accel=np.array([0.0, 0.0, params.vehicle.gravity]),
+                    yaw=0.0,
+                ),
+                0.001,
+            )
+            assert np.all(np.isfinite(held.q))
+            assert np.all(np.isfinite(held.omega))
+
+        assert est.fault_latched
+
+        # Valid data returns -> estimator resumes immediately while latch stays set
+        resumed = est.update(good_meas, 0.001)
+        assert np.all(np.isfinite(resumed.q))
+        assert np.all(np.isfinite(resumed.omega))
+        assert not est.fault_active
+        assert est.fault_latched
+
+        est.reset()
+        assert not est.fault_latched
+
+    def test_zero_variance_position_velocity_kf_does_not_divide_by_zero(self) -> None:
+        # Arrange
+        kf = PositionVelocityKF(accel_std=0.0, pos_std=0.0, vel_std=0.0)
+
+        # Act
+        kf.update_position(np.array([1.0, 2.0, 3.0]))
+        kf.update_position(np.array([1.0, 2.0, 3.0]))
+        kf.update_velocity(np.array([0.1, 0.2, 0.3]))
+        kf.update_velocity(np.array([0.1, 0.2, 0.3]))
+
+        # Assert
+        assert np.all(np.isfinite(kf.p))
+        assert np.all(np.isfinite(kf.v))
+        assert np.all(np.isfinite(kf.P))

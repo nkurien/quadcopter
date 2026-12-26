@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <cmath>
+#include <cstdint>
 #include <optional>
 
 #include "quadpoc/attitude.hpp"
@@ -26,6 +28,7 @@ struct PidConfig {
     std::optional<float> u_max{};
     float kb{0.0f};
     AntiWindupMode anti_windup{AntiWindupMode::Backcalc};
+    float max_fault_hold_s{0.005f};
 };
 
 struct PidState {
@@ -34,8 +37,13 @@ struct PidState {
     std::optional<float> prev_meas{};
     float last_error{0.0f};
     float last_u_raw{0.0f};
+    float last_u{0.0f};
     float last_dt{0.0f};
     float last_integral_delta{0.0f};
+    float fault_hold_s{0.0f};
+    bool fault_active{false};
+    bool fault_latched{false};
+    std::uint32_t fault_count{0};
 };
 
 struct PidOutput {
@@ -46,6 +54,7 @@ struct PidOutput {
     float d;
     float ff;
     bool saturated;
+    bool valid{true};
 };
 
 class Pid {
@@ -65,6 +74,35 @@ public:
         std::optional<float> meas_dot = std::nullopt,
         float ref_dot = 0.0f
     ) noexcept {
+        const bool valid_inputs =
+            std::isfinite(dt) && dt > 0.0f && std::isfinite(r) && std::isfinite(meas) &&
+            std::isfinite(ref_dot) && (!meas_dot.has_value() || std::isfinite(*meas_dot));
+        if (!valid_inputs) {
+            const float dt_step =
+                (std::isfinite(dt) && dt > 0.0f) ? dt : ((state.last_dt > 0.0f) ? state.last_dt : 0.001f);
+            if (state.fault_count < 0xFFFFFFFFu) {
+                ++state.fault_count;
+            }
+            state.fault_active = true;
+            state.fault_hold_s += dt_step;
+            if (state.fault_hold_s > config.max_fault_hold_s) {
+                state.fault_latched = true;
+            }
+            return PidOutput{
+                state.last_u,
+                state.last_u,
+                0.0f,
+                state.integral,
+                state.d_filtered,
+                0.0f,
+                false,
+                false,
+            };
+        }
+
+        state.fault_active = false;
+        state.fault_hold_s = 0.0f;
+
         const float error = r - meas;
         const float p_term = config.kp * (config.beta * r - meas);
 
@@ -90,11 +128,18 @@ public:
         const float u_raw = p_term + i_term + d_term + ff_term;
 
         float u = u_raw;
-        if (config.u_min.has_value() && u < *config.u_min) {
-            u = *config.u_min;
+        std::optional<float> u_min = config.u_min;
+        std::optional<float> u_max = config.u_max;
+        if (u_min.has_value() && u_max.has_value() && *u_min > *u_max) {
+            const float tmp = *u_min;
+            u_min = *u_max;
+            u_max = tmp;
         }
-        if (config.u_max.has_value() && u > *config.u_max) {
-            u = *config.u_max;
+        if (u_min.has_value() && u < *u_min) {
+            u = *u_min;
+        }
+        if (u_max.has_value() && u > *u_max) {
+            u = *u_max;
         }
         const bool saturated = (u != u_raw);
 
@@ -117,10 +162,11 @@ public:
         state.prev_meas = meas;
         state.last_error = error;
         state.last_u_raw = u_raw;
+        state.last_u = u;
         state.last_dt = dt;
         state.last_integral_delta = delta_i;
 
-        return PidOutput{u, u_raw, p_term, i_term, d_term, ff_term, saturated};
+        return PidOutput{u, u_raw, p_term, i_term, d_term, ff_term, saturated, true};
     }
 
     void notify_saturation(

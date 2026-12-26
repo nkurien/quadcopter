@@ -12,23 +12,32 @@ pub fn fabsf(x: f32) -> f32 {
 }
 
 /// Exact `f32` square root via IEEE-754 bit-level initial guess + 4 Newton-Raphson steps.
+/// Propagates `NaN` and normalizes subnormal inputs for full `f32` precision.
 #[inline]
 pub fn sqrtf(x: f32) -> f32 {
+    if x.is_nan() {
+        return f32::NAN;
+    }
     if x <= 0.0 {
         return 0.0;
     }
     if !x.is_finite() {
         return x;
     }
-    // Initial guess: halve biased exponent (bias = 127)
-    let bits = x.to_bits();
+    // Scale subnormals into normal range (2^24) so exponent halving is accurate
+    let (xn, post_scale) = if x < f32::MIN_POSITIVE {
+        (x * 16_777_216.0_f32, 1.0_f32 / 4096.0_f32)
+    } else {
+        (x, 1.0_f32)
+    };
+    let bits = xn.to_bits();
     let guess_bits = (bits >> 1) + (127_u32 << 22);
     let mut y = f32::from_bits(guess_bits);
-    y = 0.5 * (y + x / y);
-    y = 0.5 * (y + x / y);
-    y = 0.5 * (y + x / y);
-    y = 0.5 * (y + x / y);
-    y
+    y = 0.5 * (y + xn / y);
+    y = 0.5 * (y + xn / y);
+    y = 0.5 * (y + xn / y);
+    y = 0.5 * (y + xn / y);
+    y * post_scale
 }
 
 /// Euclidean hypotenuse `sqrt(x^2 + y^2)`.
@@ -80,6 +89,9 @@ fn cos_poly(r: f32) -> f32 {
 /// Simultaneous `(sin(x), cos(x))` accurate to `< 2e-7`.
 #[inline]
 pub fn sincosf(x: f32) -> (f32, f32) {
+    if !x.is_finite() {
+        return (f32::NAN, f32::NAN);
+    }
     let (q, r) = reduce_trig(x);
     let s = sin_poly(r);
     let c = cos_poly(r);
@@ -137,6 +149,9 @@ pub fn atanf(x: f32) -> f32 {
 /// Four-quadrant arctangent `atan2(y, x)` in `[-pi, pi]`.
 #[inline]
 pub fn atan2f(y: f32, x: f32) -> f32 {
+    if y.is_nan() || x.is_nan() {
+        return f32::NAN;
+    }
     if x > 0.0 {
         atanf(y / x)
     } else if x < 0.0 {
@@ -157,6 +172,9 @@ pub fn atan2f(y: f32, x: f32) -> f32 {
 /// Arcsine `asin(x)` in `[-pi/2, pi/2]` with input clamped to `[-1, 1]`.
 #[inline]
 pub fn asinf(x: f32) -> f32 {
+    if x.is_nan() {
+        return f32::NAN;
+    }
     let xc = x.clamp(-1.0, 1.0);
     atan2f(xc, sqrtf(1.0 - xc * xc))
 }
