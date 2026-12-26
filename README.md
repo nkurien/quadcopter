@@ -29,6 +29,15 @@ Regenerate the M0 logs and figures (`runs/m0/figs/`):
 python -m quadpoc.analysis
 ```
 
+Run the Rust `#![no_std]` controller port and golden-trace replay tests:
+
+```bash
+python -m quadpoc.golden
+cargo test --manifest-path ports/rust/Cargo.toml
+cargo clippy --manifest-path ports/rust/Cargo.toml --all-targets -- -D warnings
+cargo fmt --manifest-path ports/rust/Cargo.toml --check
+```
+
 Rebuild the theory PDF from LaTeX (needs XeLaTeX and Latin Modern fonts):
 
 ```bash
@@ -50,6 +59,8 @@ cd docs/theory && latexmk -xelatex main.tex
   - `controllers.py`: single `PID` class, `AttitudeRateController`, `SingleLoopPDController`, thrust-vector law (`eq:Rdes`), and full 4-layer `CascadedController`.
   - `sim.py`: RK4 integrator, one-axis and full multi-rate 6-DOF simulators (`run_sim`), ring-buffer latency, scenarios S1-S8, `.npz` archive logging.
   - `analysis.py`: automatic 12/16-state hover linearisation, Routh/LQR checks, cascade Bode & margins, predicted-vs-simulated comparisons, log-only plots and 3-D animation.
+  - `golden.py`: golden-trace CSV exporter (`golden_traces/`) and static config generator for embedded ports.
+- `ports/rust/`: `#![no_std]`, zero-allocation `f32` Rust port of the controller, mixer, and Mahony estimator verified against `golden_traces/`.
 - `tests/`: parametrised unit and analytic tests.
 
 ## Conventions
@@ -71,5 +82,5 @@ cd docs/theory && latexmk -xelatex main.tex
 - [x] **M4**: D filter, latency ring buffer, saturation and anti-windup, scenarios S6, S7, S8.
 - [x] **M5**: thrust-vector attitude reference, velocity and position loops, scenarios S3 and S4.
 - [x] **M6**: automatic linearisation, Bode plots, and predicted vs simulated step responses.
-- [ ] **M7**: C++ or Rust port of controller, mixer, and estimator verified with golden-trace replay.
+- [x] **M7 (Rust)**: `#![no_std]` `f32` Rust port of controller, mixer, and estimator verified with golden-trace replay (C++ port next).
 - [ ] **M8**: hardware parameter identification, test stand, first flights.

@@ -9,4 +9,5 @@ dist/
 build/
 runs/
 ports/rust/target/
+ports/rust/Cargo.lock
 .DS_Store
