@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use quadpoc_core::controller::{AttitudeRateController, CascadedController, StateEstimate};
 use quadpoc_core::estimator::{MahonyEstimator, SensorMeasurement};
-use quadpoc_core::mixer::mix;
+use quadpoc_core::mixer::{mix, mix_with_fallback};
 use quadpoc_core::params::DEFAULT_PARAMS;
 use quadpoc_core::pid::AntiWindupMode;
 
@@ -186,6 +186,7 @@ fn golden_s5_mahony_hover_matches_python() {
     let mut worst_q = 0.0_f32;
     let mut worst_tau = 0.0_f32;
     let mut worst_omega = 0.0_f32;
+    let mut last_valid_omega: Option<[f32; 4]> = None;
 
     for row in &rows {
         let t = row[1] as f32;
@@ -209,7 +210,16 @@ fn golden_s5_mahony_hover_matches_python() {
             ctrl.update_attitude(&est, q_ref, p.rates.dt_attitude);
         }
         let tau_cmd = ctrl.update_rate(&est, p.rates.dt_imu, None);
-        let mix_out = mix(p.vehicle.hover_thrust(), tau_cmd, &p.vehicle, true);
+        let mix_out = mix_with_fallback(
+            p.vehicle.hover_thrust(),
+            tau_cmd,
+            &p.vehicle,
+            true,
+            last_valid_omega,
+        );
+        if mix_out.valid {
+            last_valid_omega = Some(mix_out.omega_cmd);
+        }
         ctrl.notify_saturation(mix_out.saturated, Some(mix_out.tau_achieved));
 
         for i in 0..3 {

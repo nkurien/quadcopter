@@ -41,7 +41,7 @@ from quadpoc.estimator import (
     PerfectEstimator,
     StateEstimate,
 )
-from quadpoc.mixer import mix
+from quadpoc.mixer import MixerOutput, mix
 from quadpoc.motor import MotorBank
 from quadpoc.params import Params, ceil_ticks
 from quadpoc.sensors import SensorSuite
@@ -441,6 +441,7 @@ def run_attitude_sim(
     t_cmd = params.vehicle.hover_thrust
     tau_cmd = np.zeros(3, dtype=np.float64)
     omega_cmd = hover_omega.copy()
+    last_valid_mix: MixerOutput | None = None
     saturated = False
 
     for k in range(n_steps + 1):
@@ -467,7 +468,15 @@ def run_attitude_sim(
                 ctrl.update_attitude(est, q_ref, rates.dt_attitude)
             t_cmd = params.vehicle.hover_thrust if thrust_fn is None else float(thrust_fn(t, est))
             tau_cmd = ctrl.update_rate(est, rates.dt_imu)
-            mix_out = mix(t_cmd, tau_cmd, params, desaturate=desaturate)
+            mix_out = mix(
+                t_cmd,
+                tau_cmd,
+                params,
+                desaturate=desaturate,
+                last_valid=last_valid_mix,
+            )
+            if mix_out.valid:
+                last_valid_mix = mix_out
             omega_cmd = mix_out.omega_cmd
             saturated = mix_out.saturated
             ctrl.notify_saturation(saturated, tau_applied=mix_out.tau_achieved)
@@ -679,6 +688,7 @@ def run_rate_sim(
     T_actual, tau_actual = motors.wrench()
     tau_cmd = np.zeros(3, dtype=np.float64)
     omega_cmd = hover_omega.copy()
+    last_valid_mix: MixerOutput | None = None
     saturated = False
 
     for k in range(n_steps + 1):
@@ -698,7 +708,15 @@ def run_rate_sim(
                 ],
                 dtype=np.float64,
             )
-            mix_out = mix(params.vehicle.hover_thrust, tau_cmd, params, desaturate=desaturate)
+            mix_out = mix(
+                params.vehicle.hover_thrust,
+                tau_cmd,
+                params,
+                desaturate=desaturate,
+                last_valid=last_valid_mix,
+            )
+            if mix_out.valid:
+                last_valid_mix = mix_out
             omega_cmd = mix_out.omega_cmd
             saturated = mix_out.saturated
             if saturated:
@@ -939,6 +957,7 @@ def run_sim(
     )
     tau_cmd = np.zeros(3, dtype=np.float64)
     omega_cmd = hover_omega.copy()
+    last_valid_mix: MixerOutput | None = None
     saturated = False
 
     for k in range(n_steps + 1):
@@ -967,7 +986,15 @@ def run_sim(
             if k % rates.attitude_ticks == 0:
                 ctrl.update_attitude(est, rates.dt_attitude)
             tau_cmd = ctrl.update_rate(est, rates.dt_imu)
-            mix_out = mix(ctrl.t_cmd, tau_cmd, params, desaturate=desaturate)
+            mix_out = mix(
+                ctrl.t_cmd,
+                tau_cmd,
+                params,
+                desaturate=desaturate,
+                last_valid=last_valid_mix,
+            )
+            if mix_out.valid:
+                last_valid_mix = mix_out
             omega_cmd = mix_out.omega_cmd
             saturated = mix_out.saturated
             ctrl.notify_saturation(saturated, tau_applied=mix_out.tau_achieved)

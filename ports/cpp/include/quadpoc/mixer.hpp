@@ -106,6 +106,9 @@ inline std::pair<float, Vec3> thrusts_to_wrench(
 }
 
 // Allocate desired wrench (T, tau) to four rotor speed commands (eq:mixer_inv, eq:cmd).
+// Firmware loops should retain the previous valid command (`std::optional<std::array<float, 4>>`)
+// and pass it as `fallback_omega`, updating it only when `out.valid` is true, so transient
+// non-finite wrenches hold the last valid command (marked `valid == false`) for the supervisor.
 inline MixerOutput mix(
     float thrust,
     const Vec3& tau,

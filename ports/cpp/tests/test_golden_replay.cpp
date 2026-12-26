@@ -230,6 +230,7 @@ void replay_mahony_trace() {
     float worst_q = 0.0f;
     float worst_tau = 0.0f;
     float worst_omega = 0.0f;
+    std::optional<std::array<float, 4>> last_valid_omega = std::nullopt;
 
     for (const auto& row : rows) {
         const bool has_pos = row[2] > 0.5;
@@ -260,7 +261,11 @@ void replay_mahony_trace() {
             ctrl.update_attitude(est, q_ref, p.rates.dt_attitude);
         }
         const auto tau_cmd = ctrl.update_rate(est, p.rates.dt_imu);
-        const auto mix_out = quadpoc::mix(p.vehicle.hover_thrust(), tau_cmd, p.vehicle, true);
+        const auto mix_out =
+            quadpoc::mix(p.vehicle.hover_thrust(), tau_cmd, p.vehicle, true, last_valid_omega);
+        if (mix_out.valid) {
+            last_valid_omega = mix_out.omega_cmd;
+        }
         ctrl.notify_saturation(mix_out.saturated, mix_out.tau_achieved);
 
         for (std::size_t i = 0; i < 3; ++i) {
