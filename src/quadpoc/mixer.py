@@ -83,6 +83,7 @@ def mix(
     params: Params | VehicleParams,
     *,
     desaturate: bool = True,
+    last_valid: MixerOutput | None = None,
 ) -> MixerOutput:
     """Allocate desired wrench (T, tau) to four rotor speed commands (eq:mixer_inv, eq:cmd).
 
@@ -97,6 +98,21 @@ def mix(
     veh = _vehicle(params)
     tau_arr = np.asarray(tau, dtype=np.float64)
     if not (math.isfinite(float(T)) and bool(np.all(np.isfinite(tau_arr)))):
+        if (
+            last_valid is not None
+            and bool(np.all(np.isfinite(last_valid.omega_cmd)))
+            and bool(np.all(np.isfinite(last_valid.thrusts)))
+            and math.isfinite(float(last_valid.thrust_achieved))
+            and bool(np.all(np.isfinite(last_valid.tau_achieved)))
+        ):
+            return MixerOutput(
+                omega_cmd=last_valid.omega_cmd.copy(),
+                thrusts=last_valid.thrusts.copy(),
+                thrust_achieved=float(last_valid.thrust_achieved),
+                tau_achieved=last_valid.tau_achieved.copy(),
+                saturated=True,
+                valid=False,
+            )
         t_hover = veh.hover_thrust_per_motor
         thrusts = np.clip(
             np.full(4, t_hover, dtype=np.float64),

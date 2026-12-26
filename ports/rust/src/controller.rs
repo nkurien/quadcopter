@@ -107,6 +107,54 @@ fn quat_finite(q: Quat) -> bool {
     q[0].is_finite() && q[1].is_finite() && q[2].is_finite() && q[3].is_finite()
 }
 
+/// Independent per-loop bounded-hold fault timer and supervisor latch.
+#[derive(Debug, Clone, Copy)]
+pub struct FaultTracker {
+    pub max_hold_s: f32,
+    pub hold_s: f32,
+    pub active: bool,
+    pub latched: bool,
+    pub count: u32,
+}
+
+impl FaultTracker {
+    pub fn new(max_hold_s: f32) -> Self {
+        Self {
+            max_hold_s,
+            hold_s: 0.0,
+            active: false,
+            latched: false,
+            count: 0,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.hold_s = 0.0;
+        self.active = false;
+        self.latched = false;
+        self.count = 0;
+    }
+
+    pub fn record_fault(&mut self, dt: f32, fallback_dt: f32) {
+        let dt_step = if dt.is_finite() && dt > 0.0 {
+            dt
+        } else {
+            fallback_dt
+        };
+        self.count = self.count.saturating_add(1);
+        self.active = true;
+        self.hold_s += dt_step;
+        if self.hold_s > self.max_hold_s {
+            self.latched = true;
+        }
+    }
+
+    pub fn record_valid(&mut self) {
+        self.active = false;
+        self.hold_s = 0.0;
+    }
+}
+
 /// Inner attitude-P + rate-PID cascaded controller (eq:attq, eq:rateloop).
 #[derive(Debug, Clone, Copy)]
 pub struct AttitudeRateController {
@@ -114,11 +162,8 @@ pub struct AttitudeRateController {
     pub rate_pids: [Pid; 3],
     pub omega_ref: Vec3,
     pub last_tau: Vec3,
-    pub max_fault_hold_s: f32,
-    pub fault_hold_s: f32,
-    pub fault_active: bool,
-    pub fault_latched: bool,
-    pub fault_count: u32,
+    pub attitude_fault: FaultTracker,
+    pub rate_fault: FaultTracker,
 }
 
 impl AttitudeRateController {
@@ -157,12 +202,26 @@ impl AttitudeRateController {
             rate_pids: rate,
             omega_ref: [0.0; 3],
             last_tau: [0.0; 3],
-            max_fault_hold_s,
-            fault_hold_s: 0.0,
-            fault_active: false,
-            fault_latched: false,
-            fault_count: 0,
+            attitude_fault: FaultTracker::new(max_fault_hold_s),
+            rate_fault: FaultTracker::new(max_fault_hold_s),
         }
+    }
+
+    #[inline]
+    pub fn fault_active(&self) -> bool {
+        self.attitude_fault.active || self.rate_fault.active
+    }
+
+    #[inline]
+    pub fn fault_latched(&self) -> bool {
+        self.attitude_fault.latched || self.rate_fault.latched
+    }
+
+    #[inline]
+    pub fn fault_count(&self) -> u32 {
+        self.attitude_fault
+            .count
+            .saturating_add(self.rate_fault.count)
     }
 
     pub fn reset(&mut self) {
@@ -174,33 +233,16 @@ impl AttitudeRateController {
         }
         self.omega_ref = [0.0; 3];
         self.last_tau = [0.0; 3];
-        self.fault_hold_s = 0.0;
-        self.fault_active = false;
-        self.fault_latched = false;
-        self.fault_count = 0;
-    }
-
-    fn record_fault(&mut self, dt: f32) {
-        let dt_step = if dt.is_finite() && dt > 0.0 {
-            dt
-        } else {
-            0.001
-        };
-        self.fault_count = self.fault_count.saturating_add(1);
-        self.fault_active = true;
-        self.fault_hold_s += dt_step;
-        if self.fault_hold_s > self.max_fault_hold_s {
-            self.fault_latched = true;
-        }
+        self.attitude_fault.reset();
+        self.rate_fault.reset();
     }
 
     pub fn update_attitude(&mut self, est: &StateEstimate, q_ref: Quat, dt: f32) -> Vec3 {
         if !dt.is_finite() || dt <= 0.0 || !quat_finite(est.q) || !quat_finite(q_ref) {
-            self.record_fault(dt);
+            self.attitude_fault.record_fault(dt, 0.002);
             return self.omega_ref;
         }
-        self.fault_active = false;
-        self.fault_hold_s = 0.0;
+        self.attitude_fault.record_valid();
         let err = quaternion_attitude_error(est.q, q_ref);
         for (i, &e_i) in err.iter().enumerate() {
             self.omega_ref[i] = self.attitude_pids[i].step(e_i, 0.0, dt, None, 0.0).u;
@@ -211,11 +253,10 @@ impl AttitudeRateController {
     pub fn update_rate(&mut self, est: &StateEstimate, dt: f32, omega_ref: Option<Vec3>) -> Vec3 {
         let target = omega_ref.unwrap_or(self.omega_ref);
         if !dt.is_finite() || dt <= 0.0 || !vec3_finite(est.omega) || !vec3_finite(target) {
-            self.record_fault(dt);
+            self.rate_fault.record_fault(dt, 0.001);
             return self.last_tau;
         }
-        self.fault_active = false;
-        self.fault_hold_s = 0.0;
+        self.rate_fault.record_valid();
         let mut tau = [0.0_f32; 3];
         for i in 0..3 {
             tau[i] = self.rate_pids[i]
@@ -244,6 +285,7 @@ pub struct CascadedController {
     pub position_pids: [Pid; 3],
     pub velocity_pids: [Pid; 3],
     pub inner: AttitudeRateController,
+    pub position_fault: FaultTracker,
     pub v_ref: Vec3,
     pub a_des: Vec3,
     pub t_cmd: f32,
@@ -253,18 +295,20 @@ pub struct CascadedController {
 impl CascadedController {
     pub fn new(params: Params, anti_windup: AntiWindupMode) -> Self {
         let gains = &params.gains;
+        let pos_hold = params.rates.max_position_fault_hold_s;
         let mut pos_pids = [Pid::new(PidConfig::new(0.0)); 3];
         let mut vel_pids = [Pid::new(PidConfig::new(0.0)); 3];
         for i in 0..3 {
             let mut p_cfg = PidConfig::new(gains.position.kp[i]);
             p_cfg.anti_windup = AntiWindupMode::None;
+            p_cfg.max_fault_hold_s = pos_hold;
             pos_pids[i] = Pid::new(p_cfg);
 
             let mut v_cfg = PidConfig::new(gains.velocity.kp[i]);
             v_cfg.ki = gains.velocity.ki[i];
             v_cfg.kb = gains.velocity.kb[i];
             v_cfg.anti_windup = anti_windup;
-            v_cfg.max_fault_hold_s = params.rates.max_fault_hold_s;
+            v_cfg.max_fault_hold_s = pos_hold;
             vel_pids[i] = Pid::new(v_cfg);
         }
         Self {
@@ -276,11 +320,29 @@ impl CascadedController {
                 anti_windup,
                 params.rates.max_fault_hold_s,
             ),
+            position_fault: FaultTracker::new(pos_hold),
             v_ref: [0.0; 3],
             a_des: [0.0; 3],
             t_cmd: params.vehicle.hover_thrust(),
             q_ref: [1.0, 0.0, 0.0, 0.0],
         }
+    }
+
+    #[inline]
+    pub fn fault_active(&self) -> bool {
+        self.position_fault.active || self.inner.fault_active()
+    }
+
+    #[inline]
+    pub fn fault_latched(&self) -> bool {
+        self.position_fault.latched || self.inner.fault_latched()
+    }
+
+    #[inline]
+    pub fn fault_count(&self) -> u32 {
+        self.position_fault
+            .count
+            .saturating_add(self.inner.fault_count())
     }
 
     pub fn reset(&mut self) {
@@ -291,6 +353,7 @@ impl CascadedController {
             p.reset();
         }
         self.inner.reset();
+        self.position_fault.reset();
         self.v_ref = [0.0; 3];
         self.a_des = [0.0; 3];
         self.t_cmd = self.params.vehicle.hover_thrust();
@@ -311,9 +374,11 @@ impl CascadedController {
             || !vec3_finite(p_ref)
             || !yaw_ref.is_finite()
         {
-            self.inner.record_fault(dt);
+            self.position_fault
+                .record_fault(dt, self.params.rates.dt_position);
             return (self.t_cmd, self.q_ref);
         }
+        self.position_fault.record_valid();
         for (i, &p_i) in p_ref.iter().enumerate() {
             self.v_ref[i] = self.position_pids[i].step(p_i, est.p[i], dt, None, 0.0).u;
             self.a_des[i] = self.velocity_pids[i]

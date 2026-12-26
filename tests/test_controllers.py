@@ -6,7 +6,14 @@ import math
 
 import pytest
 
-from quadpoc.controllers import PID, PIDConfig
+from quadpoc.controllers import (
+    PID,
+    AttitudeRateController,
+    CascadedController,
+    PIDConfig,
+)
+from quadpoc.estimator import StateEstimate
+from quadpoc.params import load_params
 
 
 class TestPIDDerivativeAndFiltering:
@@ -234,3 +241,78 @@ class TestPIDNotifySaturationEdgeCases:
 
         # Assert: integrator must NOT be unwound on an unsaturated axis
         assert pid.state.integral == pytest.approx(i_before, abs=1e-12)
+
+
+class TestPerLoopControllerFaultTimers:
+    """Each cascade loop must maintain an independent fault timer and hold limit."""
+
+    def test_attitude_fault_latches_despite_good_rate_ticks(self) -> None:
+        # Arrange
+        import numpy as np
+
+        p = load_params()
+        ctrl = AttitudeRateController(p)
+        q_ref = np.array([1.0, 0.0, 0.0, 0.0])
+        good_est = StateEstimate(p=np.zeros(3), v=np.zeros(3), q=q_ref.copy(), omega=np.zeros(3))
+        bad_att_est = StateEstimate(
+            p=np.zeros(3),
+            v=np.zeros(3),
+            q=np.array([float("nan"), 0.0, 0.0, 0.0]),
+            omega=np.zeros(3),
+        )
+        ctrl.update_attitude(good_est, q_ref, p.rates.dt_attitude)
+
+        # Act: 20 ms of NaN attitude at 500 Hz interleaved with good 1 kHz rate ticks
+        for k in range(20):
+            if k % 2 == 0:
+                ctrl.update_attitude(bad_att_est, q_ref, p.rates.dt_attitude)
+            ctrl.update_rate(good_est, p.rates.dt_imu)
+
+        # Assert: good rate ticks must NOT reset the attitude loop's fault timer
+        assert ctrl.attitude_fault.active
+        assert ctrl.attitude_fault.latched
+        assert not ctrl.rate_fault.latched
+        assert ctrl.fault_latched
+
+    def test_position_loop_uses_50ms_hold_limit_independently_of_inner_loops(self) -> None:
+        # Arrange
+        import numpy as np
+
+        p = load_params()
+        ctrl = CascadedController(p)
+        p_ref = np.array([1.0, 0.0, 1.0])
+        good_est = StateEstimate(
+            p=np.array([0.0, 0.0, 1.0]),
+            v=np.zeros(3),
+            q=np.array([1.0, 0.0, 0.0, 0.0]),
+            omega=np.zeros(3),
+        )
+        bad_pos_est = StateEstimate(
+            p=np.array([float("nan"), 0.0, 1.0]),
+            v=np.zeros(3),
+            q=np.array([1.0, 0.0, 0.0, 0.0]),
+            omega=np.zeros(3),
+        )
+        t0, q0 = ctrl.update_position(good_est, p_ref, 0.0, p.rates.dt_position)
+
+        # Act 1: single bad 10 ms position tick must hold without latching (< 50 ms limit)
+        t1, q1 = ctrl.update_position(bad_pos_est, p_ref, 0.0, p.rates.dt_position)
+        assert t1 == pytest.approx(t0)
+        np.testing.assert_array_equal(q1, q0)
+        assert ctrl.position_fault.active
+        assert not ctrl.position_fault.latched
+        assert not ctrl.fault_latched
+
+        # Act 2: 5 more bad 10 ms ticks (total 60 ms > 50 ms) interleaved with good inner loops
+        for _ in range(5):
+            for k in range(10):
+                if k % 2 == 0:
+                    ctrl.update_attitude(good_est, p.rates.dt_attitude)
+                ctrl.update_rate(good_est, p.rates.dt_imu)
+            ctrl.update_position(bad_pos_est, p_ref, 0.0, p.rates.dt_position)
+
+        # Assert: position fault latches despite good inner ticks
+        assert ctrl.position_fault.latched
+        assert ctrl.fault_latched
+        assert not ctrl.inner.attitude_fault.latched
+        assert not ctrl.inner.rate_fault.latched

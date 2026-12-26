@@ -65,6 +65,7 @@ struct RatesParams {
     float dt_position;
     float latency_s;
     float max_fault_hold_s;
+    float max_position_fault_hold_s;
 };
 
 struct EstimatorParams {
@@ -126,6 +127,7 @@ constexpr Params kDefaultParams{
         0.01f,
         0.003f,
         0.005f,
+        0.05f,
     },
     EstimatorParams{
         2.0f,

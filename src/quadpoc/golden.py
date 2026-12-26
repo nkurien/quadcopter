@@ -526,6 +526,7 @@ pub struct RatesParams {{
     pub dt_position: f32,
     pub latency_s: f32,
     pub max_fault_hold_s: f32,
+    pub max_position_fault_hold_s: f32,
 }}
 
 #[derive(Debug, Clone, Copy)]
@@ -592,6 +593,7 @@ pub const DEFAULT_PARAMS: Params = Params {{
         dt_position: {_f32_lit(r.dt_position)},
         latency_s: {_f32_lit(r.latency_s)},
         max_fault_hold_s: {_f32_lit(r.max_fault_hold_s)},
+        max_position_fault_hold_s: {_f32_lit(r.max_position_fault_hold_s)},
     }},
     estimator: EstimatorParams {{
         mahony_kp: {_f32_lit(e.mahony_kp)},
@@ -695,6 +697,7 @@ struct RatesParams {{
     float dt_position;
     float latency_s;
     float max_fault_hold_s;
+    float max_position_fault_hold_s;
 }};
 
 struct EstimatorParams {{
@@ -756,6 +759,7 @@ constexpr Params kDefaultParams{{
         {_cpp_f32_lit(r.dt_position)},
         {_cpp_f32_lit(r.latency_s)},
         {_cpp_f32_lit(r.max_fault_hold_s)},
+        {_cpp_f32_lit(r.max_position_fault_hold_s)},
     }},
     EstimatorParams{{
         {_cpp_f32_lit(e.mahony_kp)},

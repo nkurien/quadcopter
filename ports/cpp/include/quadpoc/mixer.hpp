@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <optional>
 #include <utility>
 
 #include "quadpoc/attitude.hpp"
@@ -109,10 +110,38 @@ inline MixerOutput mix(
     float thrust,
     const Vec3& tau,
     const VehicleParams& veh,
-    bool desaturate = true
+    bool desaturate = true,
+    std::optional<std::array<float, 4>> fallback_omega = std::nullopt
 ) noexcept {
     if (!std::isfinite(thrust) || !std::isfinite(tau[0]) || !std::isfinite(tau[1]) ||
         !std::isfinite(tau[2])) {
+        if (fallback_omega.has_value()) {
+            const auto& fb = *fallback_omega;
+            if (std::isfinite(fb[0]) && std::isfinite(fb[1]) && std::isfinite(fb[2]) &&
+                std::isfinite(fb[3])) {
+                const std::array<float, 4> omega_cmd{
+                    std::clamp(fb[0], veh.omega_min, veh.omega_max),
+                    std::clamp(fb[1], veh.omega_min, veh.omega_max),
+                    std::clamp(fb[2], veh.omega_min, veh.omega_max),
+                    std::clamp(fb[3], veh.omega_min, veh.omega_max),
+                };
+                const std::array<float, 4> thrusts{
+                    veh.k_t * omega_cmd[0] * omega_cmd[0],
+                    veh.k_t * omega_cmd[1] * omega_cmd[1],
+                    veh.k_t * omega_cmd[2] * omega_cmd[2],
+                    veh.k_t * omega_cmd[3] * omega_cmd[3],
+                };
+                const auto achieved = thrusts_to_wrench(thrusts, veh);
+                return MixerOutput{
+                    omega_cmd,
+                    thrusts,
+                    achieved.first,
+                    achieved.second,
+                    true,
+                    false,
+                };
+            }
+        }
         const float t_min = veh.t_min_per_motor();
         const float t_max = veh.t_max_per_motor();
         const float t_hover = std::clamp(0.25f * veh.hover_thrust(), t_min, t_max);

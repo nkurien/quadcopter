@@ -267,6 +267,34 @@ def quaternion_attitude_error(q_est: np.ndarray, q_ref: np.ndarray) -> np.ndarra
     return 2.0 * sign * q_e[1:4]
 
 
+@dataclass
+class FaultTracker:
+    """Independent per-loop bounded-hold fault timer and supervisor latch."""
+
+    max_hold_s: float = 0.005
+    hold_s: float = 0.0
+    active: bool = False
+    latched: bool = False
+    count: int = 0
+
+    def reset(self) -> None:
+        self.hold_s = 0.0
+        self.active = False
+        self.latched = False
+        self.count = 0
+
+    def record_fault(self, dt: float, *, fallback_dt: float = 0.001) -> None:
+        self.count += 1
+        self.active = True
+        self.hold_s += dt if (math.isfinite(dt) and dt > 0.0) else fallback_dt
+        if self.hold_s > self.max_hold_s:
+            self.latched = True
+
+    def record_valid(self) -> None:
+        self.active = False
+        self.hold_s = 0.0
+
+
 class AttitudeRateController:
     """Cascaded attitude (outer P) and angular-rate (inner PID) controller.
 
@@ -314,10 +342,20 @@ class AttitudeRateController:
         ]
         self.omega_ref = np.zeros(3, dtype=np.float64)
         self.last_tau = np.zeros(3, dtype=np.float64)
-        self.fault_hold_s = 0.0
-        self.fault_active = False
-        self.fault_latched = False
-        self.fault_count = 0
+        self.attitude_fault = FaultTracker(max_hold_s=max_hold)
+        self.rate_fault = FaultTracker(max_hold_s=max_hold)
+
+    @property
+    def fault_active(self) -> bool:
+        return self.attitude_fault.active or self.rate_fault.active
+
+    @property
+    def fault_latched(self) -> bool:
+        return self.attitude_fault.latched or self.rate_fault.latched
+
+    @property
+    def fault_count(self) -> int:
+        return self.attitude_fault.count + self.rate_fault.count
 
     def reset(self) -> None:
         """Reset all loop integrators, D filters, and held references."""
@@ -327,17 +365,8 @@ class AttitudeRateController:
             pid.reset()
         self.omega_ref = np.zeros(3, dtype=np.float64)
         self.last_tau = np.zeros(3, dtype=np.float64)
-        self.fault_hold_s = 0.0
-        self.fault_active = False
-        self.fault_latched = False
-        self.fault_count = 0
-
-    def _record_fault(self, dt: float) -> None:
-        self.fault_count += 1
-        self.fault_active = True
-        self.fault_hold_s += dt if (math.isfinite(dt) and dt > 0.0) else 0.001
-        if self.fault_hold_s > self.max_fault_hold_s:
-            self.fault_latched = True
+        self.attitude_fault.reset()
+        self.rate_fault.reset()
 
     def update_attitude(
         self,
@@ -350,10 +379,9 @@ class AttitudeRateController:
             raise ValueError(f"dt must be positive, got {dt}")
         q_ref_arr = np.asarray(q_ref, dtype=np.float64)
         if not (bool(np.all(np.isfinite(est.q))) and bool(np.all(np.isfinite(q_ref_arr)))):
-            self._record_fault(dt)
+            self.attitude_fault.record_fault(dt)
             return self.omega_ref.copy()
-        self.fault_active = False
-        self.fault_hold_s = 0.0
+        self.attitude_fault.record_valid()
         att_err = quaternion_attitude_error(est.q, q_ref_arr)
         self.omega_ref = np.array(
             [self.attitude_pids[i].step(float(att_err[i]), 0.0, dt).u for i in range(3)],
@@ -373,10 +401,9 @@ class AttitudeRateController:
             raise ValueError(f"dt must be positive, got {dt}")
         target = self.omega_ref if omega_ref is None else np.asarray(omega_ref, dtype=np.float64)
         if not (bool(np.all(np.isfinite(est.omega))) and bool(np.all(np.isfinite(target)))):
-            self._record_fault(dt)
+            self.rate_fault.record_fault(dt)
             return self.last_tau.copy()
-        self.fault_active = False
-        self.fault_hold_s = 0.0
+        self.rate_fault.record_valid()
         self.last_tau = np.array(
             [self.rate_pids[i].step(float(target[i]), float(est.omega[i]), dt).u for i in range(3)],
             dtype=np.float64,
@@ -508,8 +535,10 @@ class CascadedController:
         self.max_tilt_rad = (
             gains.position.max_tilt_rad if max_tilt_rad is None else float(max_tilt_rad)
         )
+        pos_hold = params.rates.max_position_fault_hold_s
         self.position_pids = [
-            PID(PIDConfig(kp=gains.position.kp[i], anti_windup="none")) for i in range(3)
+            PID(PIDConfig(kp=gains.position.kp[i], anti_windup="none", max_fault_hold_s=pos_hold))
+            for i in range(3)
         ]
         self.velocity_pids = [
             PID(
@@ -518,7 +547,7 @@ class CascadedController:
                     ki=gains.velocity.ki[i],
                     kb=gains.velocity.kb[i],
                     anti_windup=anti_windup,
-                    max_fault_hold_s=params.rates.max_fault_hold_s,
+                    max_fault_hold_s=pos_hold,
                 )
             )
             for i in range(3)
@@ -530,6 +559,7 @@ class CascadedController:
             enable_rate_d=enable_rate_d,
             enable_d_filter=enable_d_filter,
         )
+        self.position_fault = FaultTracker(max_hold_s=pos_hold)
         self.v_ref = np.zeros(3, dtype=np.float64)
         self.a_des = np.zeros(3, dtype=np.float64)
         self.t_cmd = params.vehicle.hover_thrust
@@ -539,12 +569,25 @@ class CascadedController:
     def omega_ref(self) -> np.ndarray:
         return self.inner.omega_ref
 
+    @property
+    def fault_active(self) -> bool:
+        return self.position_fault.active or self.inner.fault_active
+
+    @property
+    def fault_latched(self) -> bool:
+        return self.position_fault.latched or self.inner.fault_latched
+
+    @property
+    def fault_count(self) -> int:
+        return self.position_fault.count + self.inner.fault_count
+
     def reset(self) -> None:
         for pid in self.position_pids:
             pid.reset()
         for pid in self.velocity_pids:
             pid.reset()
         self.inner.reset()
+        self.position_fault.reset()
         self.v_ref = np.zeros(3, dtype=np.float64)
         self.a_des = np.zeros(3, dtype=np.float64)
         self.t_cmd = self.params.vehicle.hover_thrust
@@ -579,8 +622,9 @@ class CascadedController:
             and math.isfinite(float(yaw_ref))
         )
         if not inputs_ok:
-            self.inner._record_fault(dt)
+            self.position_fault.record_fault(dt, fallback_dt=self.params.rates.dt_position)
             return self.t_cmd, self.q_ref.copy()
+        self.position_fault.record_valid()
 
         self.v_ref = np.array(
             [

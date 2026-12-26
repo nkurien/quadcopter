@@ -90,9 +90,46 @@ pub fn thrusts_to_wrench(thrusts: [f32; 4], veh: &VehicleParams) -> (f32, Vec3) 
 
 /// Allocate desired wrench `(T, tau)` to four rotor speed commands (eq:mixer_inv, eq:cmd).
 pub fn mix(thrust: f32, tau: Vec3, veh: &VehicleParams, desaturate: bool) -> MixerOutput {
+    mix_with_fallback(thrust, tau, veh, desaturate, None)
+}
+
+/// Allocate desired wrench `(T, tau)` to four rotor speed commands, optionally holding
+/// `fallback_omega` (marked `valid = false`) if the input wrench is non-finite.
+pub fn mix_with_fallback(
+    thrust: f32,
+    tau: Vec3,
+    veh: &VehicleParams,
+    desaturate: bool,
+    fallback_omega: Option<[f32; 4]>,
+) -> MixerOutput {
     if !thrust.is_finite() || !tau[0].is_finite() || !tau[1].is_finite() || !tau[2].is_finite() {
         let t_min = veh.t_min_per_motor();
         let t_max = veh.t_max_per_motor();
+        if let Some(fb) = fallback_omega {
+            if fb.iter().all(|w| w.is_finite()) {
+                let omega_cmd = [
+                    fb[0].clamp(veh.omega_min, veh.omega_max),
+                    fb[1].clamp(veh.omega_min, veh.omega_max),
+                    fb[2].clamp(veh.omega_min, veh.omega_max),
+                    fb[3].clamp(veh.omega_min, veh.omega_max),
+                ];
+                let thrusts = [
+                    veh.k_t * omega_cmd[0] * omega_cmd[0],
+                    veh.k_t * omega_cmd[1] * omega_cmd[1],
+                    veh.k_t * omega_cmd[2] * omega_cmd[2],
+                    veh.k_t * omega_cmd[3] * omega_cmd[3],
+                ];
+                let (thrust_achieved, tau_achieved) = thrusts_to_wrench(thrusts, veh);
+                return MixerOutput {
+                    omega_cmd,
+                    thrusts,
+                    thrust_achieved,
+                    tau_achieved,
+                    saturated: true,
+                    valid: false,
+                };
+            }
+        }
         let t_hover = (0.25_f32 * veh.hover_thrust()).clamp(t_min, t_max);
         let thrusts = [t_hover; 4];
         let w_hover = sqrtf(t_hover.max(0.0) / veh.k_t);

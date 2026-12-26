@@ -138,6 +138,7 @@ class RatesParams:
     position_ticks: int
     latency_s: float
     max_fault_hold_s: float = 0.005
+    max_position_fault_hold_s: float = 0.05
 
     @property
     def dt_imu(self) -> float:
@@ -317,6 +318,7 @@ def load_params(path: Path | str | None = None) -> Params:
         position_ticks=int(r["position_ticks"]),
         latency_s=float(r["latency_s"]),
         max_fault_hold_s=float(r.get("max_fault_hold_s", 0.005)),
+        max_position_fault_hold_s=float(r.get("max_position_fault_hold_s", 0.05)),
     )
 
     s = raw["sensors"]

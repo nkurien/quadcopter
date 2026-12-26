@@ -333,12 +333,54 @@ void test_fault_guards_nan_zero_dt_and_zero_kf_variance() {
     check(!est.fault_latched, "NaN yaw does not trigger IMU fault latch");
     check(est.aux_fault_count >= 50u, "aux_fault_count incremented on NaN yaw/pos/vel");
 
-    // 3. Mixer: NaN input marks invalid without outputting NaN or cutting motors to zero
+    // 3. Mixer: NaN input marks invalid without outputting NaN, and holds last valid command
     const auto m_bad = quadpoc::mix(nan_v, {0.0f, inf_v, 0.0f}, p.vehicle, true);
     check(!m_bad.valid, "mixer marks non-finite wrench invalid");
     for (std::size_t i = 0; i < 4; ++i) {
         check(std::isfinite(m_bad.omega_cmd[i]) && m_bad.omega_cmd[i] > 0.0f, "mixer safe omega");
     }
+    const auto m_prev =
+        quadpoc::mix(1.3f * p.vehicle.hover_thrust(), {0.05f, -0.03f, 0.01f}, p.vehicle, true);
+    const auto m_held =
+        quadpoc::mix(nan_v, {0.0f, inf_v, 0.0f}, p.vehicle, true, m_prev.omega_cmd);
+    check(!m_held.valid && m_held.omega_cmd == m_prev.omega_cmd, "mixer holds last valid omega");
+
+    // 3b. Per-loop fault timers in AttitudeRateController and CascadedController
+    quadpoc::AttitudeRateController att_ctrl(
+        p.gains,
+        quadpoc::AntiWindupMode::Backcalc,
+        p.rates.max_fault_hold_s
+    );
+    const quadpoc::StateEstimate good_est{};
+    quadpoc::StateEstimate bad_att_est{};
+    bad_att_est.q = {nan_v, 0.0f, 0.0f, 0.0f};
+    att_ctrl.update_attitude(good_est, {1.0f, 0.0f, 0.0f, 0.0f}, p.rates.dt_attitude);
+    for (int k = 0; k < 20; ++k) {
+        if (k % 2 == 0) {
+            att_ctrl.update_attitude(bad_att_est, {1.0f, 0.0f, 0.0f, 0.0f}, p.rates.dt_attitude);
+        }
+        att_ctrl.update_rate(good_est, p.rates.dt_imu);
+    }
+    check(att_ctrl.attitude_fault.latched && att_ctrl.fault_latched(), "attitude fault latches");
+    check(!att_ctrl.rate_fault.latched, "rate fault unaffected by attitude fault");
+
+    quadpoc::CascadedController cas(p, quadpoc::AntiWindupMode::Backcalc);
+    quadpoc::StateEstimate bad_pos_est{};
+    bad_pos_est.p = {nan_v, 0.0f, 1.0f};
+    cas.update_position(good_est, {1.0f, 0.0f, 1.0f}, 0.0f, p.rates.dt_position);
+    cas.update_position(bad_pos_est, {1.0f, 0.0f, 1.0f}, 0.0f, p.rates.dt_position);
+    check(cas.position_fault.active && !cas.position_fault.latched, "1 pos tick does not latch");
+    for (int outer = 0; outer < 5; ++outer) {
+        for (int k = 0; k < 10; ++k) {
+            if (k % 2 == 0) {
+                cas.update_attitude(good_est, p.rates.dt_attitude);
+            }
+            cas.update_rate(good_est, p.rates.dt_imu);
+        }
+        cas.update_position(bad_pos_est, {1.0f, 0.0f, 1.0f}, 0.0f, p.rates.dt_position);
+    }
+    check(cas.position_fault.latched && cas.fault_latched(), "6 pos ticks latch fault");
+    check(!cas.inner.attitude_fault.latched && !cas.inner.rate_fault.latched, "inner unaffected");
 
     // 4. PositionVelocityKf: zero variance does not divide by zero
     quadpoc::PositionVelocityKf kf0(0.0f, 0.0f, 0.0f);

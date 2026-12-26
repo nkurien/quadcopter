@@ -5,13 +5,14 @@ use quadpoc_core::attitude::{
     r_to_quat,
 };
 use quadpoc_core::controller::{
-    quaternion_attitude_error, thrust_vector_to_attitude, CascadedController, StateEstimate,
+    quaternion_attitude_error, thrust_vector_to_attitude, AttitudeRateController,
+    CascadedController, StateEstimate,
 };
 use quadpoc_core::estimator::{
     accel_tilt_angles, MahonyEstimator, PositionVelocityKf, SensorMeasurement,
 };
 use quadpoc_core::math::{asinf, atan2f, cosf, fabsf, hypotf, sinf, sqrtf, tanf};
-use quadpoc_core::mixer::{mix, thrusts_to_wrench};
+use quadpoc_core::mixer::{mix, mix_with_fallback, thrusts_to_wrench};
 use quadpoc_core::params::DEFAULT_PARAMS;
 use quadpoc_core::pid::{AntiWindupMode, Pid, PidConfig};
 
@@ -451,10 +452,67 @@ fn fault_guards_handle_nan_zero_dt_subnormals_and_zero_kf_variance() {
     );
     assert!(est.aux_fault_count >= 50);
 
-    // 4. Mixer: NaN input marks invalid without cutting motors to zero
+    // 4. Mixer: NaN input marks invalid without cutting motors to zero, and holds last valid
     let m_bad = mix(f32::NAN, [0.0, f32::INFINITY, 0.0], &p.vehicle, true);
     assert!(!m_bad.valid);
     assert!(m_bad.omega_cmd.iter().all(|&w| w.is_finite() && w > 0.0));
+    let m_prev = mix(
+        1.3 * p.vehicle.hover_thrust(),
+        [0.05, -0.03, 0.01],
+        &p.vehicle,
+        true,
+    );
+    let m_held = mix_with_fallback(
+        f32::NAN,
+        [0.0, f32::INFINITY, 0.0],
+        &p.vehicle,
+        true,
+        Some(m_prev.omega_cmd),
+    );
+    assert!(!m_held.valid);
+    assert_eq!(m_held.omega_cmd, m_prev.omega_cmd);
+
+    // 4b. Per-loop fault timers: attitude latches despite good rate ticks; 1 pos tick does not latch
+    let mut att_ctrl = AttitudeRateController::with_fault_hold(
+        &p.gains,
+        AntiWindupMode::Backcalc,
+        p.rates.max_fault_hold_s,
+    );
+    let good_est = StateEstimate::default();
+    let bad_att_est = StateEstimate {
+        q: [f32::NAN, 0.0, 0.0, 0.0],
+        ..StateEstimate::default()
+    };
+    att_ctrl.update_attitude(&good_est, [1.0, 0.0, 0.0, 0.0], p.rates.dt_attitude);
+    for k in 0..20 {
+        if k % 2 == 0 {
+            att_ctrl.update_attitude(&bad_att_est, [1.0, 0.0, 0.0, 0.0], p.rates.dt_attitude);
+        }
+        att_ctrl.update_rate(&good_est, p.rates.dt_imu, None);
+    }
+    assert!(att_ctrl.attitude_fault.latched);
+    assert!(!att_ctrl.rate_fault.latched);
+    assert!(att_ctrl.fault_latched());
+
+    let mut cas = CascadedController::new(p, AntiWindupMode::Backcalc);
+    let bad_pos_est = StateEstimate {
+        p: [f32::NAN, 0.0, 1.0],
+        ..StateEstimate::default()
+    };
+    cas.update_position(&good_est, [1.0, 0.0, 1.0], 0.0, p.rates.dt_position);
+    cas.update_position(&bad_pos_est, [1.0, 0.0, 1.0], 0.0, p.rates.dt_position);
+    assert!(cas.position_fault.active && !cas.position_fault.latched);
+    for _ in 0..5 {
+        for k in 0..10 {
+            if k % 2 == 0 {
+                cas.update_attitude(&good_est, p.rates.dt_attitude);
+            }
+            cas.update_rate(&good_est, p.rates.dt_imu);
+        }
+        cas.update_position(&bad_pos_est, [1.0, 0.0, 1.0], 0.0, p.rates.dt_position);
+    }
+    assert!(cas.position_fault.latched && cas.fault_latched());
+    assert!(!cas.inner.attitude_fault.latched && !cas.inner.rate_fault.latched);
 
     // 5. PositionVelocityKf: zero variance does not divide by zero
     let mut kf0 = PositionVelocityKf::new(0.0, 0.0, 0.0);

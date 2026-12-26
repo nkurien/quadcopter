@@ -190,3 +190,9 @@ class TestOpenLoopActuatorChain:
         assert not out.valid
         assert np.all(np.isfinite(out.omega_cmd))
         assert np.all(out.omega_cmd > 0.0)
+
+        # When previous valid command is supplied, holds exact last valid command
+        prev = mix(1.3 * params.vehicle.hover_thrust, np.array([0.05, -0.03, 0.01]), params)
+        held = mix(float("nan"), np.array([0.0, float("inf"), 0.0]), params, last_valid=prev)
+        assert not held.valid
+        np.testing.assert_array_equal(held.omega_cmd, prev.omega_cmd)

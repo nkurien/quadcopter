@@ -40,7 +40,8 @@ rates:
   attitude_ticks: 4                  # 2 ms (500 Hz): attitude loop
   position_ticks: 20                 # 10 ms (100 Hz): velocity/position/altitude
   latency_s: 0.003                   # s (3 ms end-to-end loop delay T_d)
-  max_fault_hold_s: 0.005            # s max bad-input hold before latching supervisor fault
+  max_fault_hold_s: 0.005            # s max bad-input hold for 1 kHz/500 Hz loops before latch
+  max_position_fault_hold_s: 0.05    # s max bad-input hold for 100 Hz position loop before latch
 
 sensors:
   gyro_noise_density: 0.00610865     # rad/s/sqrt(Hz) (~0.35 deg/s/sqrt(Hz))
