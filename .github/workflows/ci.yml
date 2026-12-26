@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "fix/**"]
+  pull_request:
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - run: uv pip install --system -e ".[analysis,dev]"
+      - run: ruff check src tests
+      - run: ruff format --check src tests
+      - run: pytest -v
+
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - run: cargo fmt --manifest-path ports/rust/Cargo.toml --check
+      - run: cargo clippy --manifest-path ports/rust/Cargo.toml --all-targets -- -D warnings
+      - run: cargo test --manifest-path ports/rust/Cargo.toml
+
+  cpp:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: make -C ports/cpp CXX=g++ test
+      - run: make -C ports/cpp CXX=g++ test-san

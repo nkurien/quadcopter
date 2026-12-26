@@ -1,10 +1,14 @@
-"""Tests for Milestone M7 golden-trace export and Rust config synchronization."""
+"""Tests for Milestone M7 golden-trace export and Rust/C++ config synchronization."""
 
 from __future__ import annotations
 
+import csv
 from pathlib import Path
 
+import numpy as np
+
 from quadpoc.golden import (
+    DEFAULT_GOLDEN_DIR,
     export_all_golden_traces,
     render_cpp_params_source,
     render_rust_params_source,
@@ -12,8 +16,16 @@ from quadpoc.golden import (
 from quadpoc.params import Params
 
 
+def _read_csv_numeric(path: Path) -> tuple[list[str], np.ndarray]:
+    with path.open("r", encoding="utf-8", newline="") as fh:
+        reader = csv.reader(fh)
+        header = next(reader)
+        rows = [[float(cell) for cell in row] for row in reader if row]
+    return header, np.asarray(rows, dtype=np.float64)
+
+
 class TestGoldenExportAndSync:
-    """Shared M7 golden-trace generation and vehicle.yaml -> Rust params parity."""
+    """Shared M7 golden-trace generation and vehicle.yaml -> Rust/C++ params parity."""
 
     def test_rust_params_file_matches_vehicle_yaml(self, params: Params) -> None:
         # Arrange
@@ -44,7 +56,7 @@ class TestGoldenExportAndSync:
         # Assert
         assert actual == expected
 
-    def test_export_all_golden_traces_writes_nonempty_csvs(
+    def test_committed_golden_traces_match_fresh_export(
         self,
         params: Params,
         tmp_path: Path,
@@ -61,6 +73,20 @@ class TestGoldenExportAndSync:
             "s6_saturated_step",
         }
         assert set(traces.keys()) == expected_keys
-        for path in traces.values():
-            lines = path.read_text(encoding="utf-8").splitlines()
-            assert len(lines) > 100
+        for name, fresh_path in traces.items():
+            committed_path = DEFAULT_GOLDEN_DIR / fresh_path.name
+            assert committed_path.exists(), f"Missing committed golden trace: {committed_path}"
+
+            fresh_header, fresh_data = _read_csv_numeric(fresh_path)
+            committed_header, committed_data = _read_csv_numeric(committed_path)
+
+            assert fresh_header == committed_header, f"{name}: CSV header mismatch"
+            assert fresh_data.shape == committed_data.shape, f"{name}: CSV shape mismatch"
+            assert fresh_data.shape[0] > 100
+            np.testing.assert_allclose(
+                fresh_data,
+                committed_data,
+                rtol=1e-7,
+                atol=1e-9,
+                err_msg=f"{name}: committed golden trace is stale",
+            )

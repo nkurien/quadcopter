@@ -22,8 +22,19 @@ void check(bool cond, const char* msg) {
     }
 }
 
+std::string golden_dir() {
+    if (const char* env_dir = std::getenv("QUADPOC_GOLDEN_DIR"); env_dir != nullptr && *env_dir != '\0') {
+        return std::string(env_dir);
+    }
+#ifdef QUADPOC_GOLDEN_DIR
+    return std::string(QUADPOC_GOLDEN_DIR);
+#else
+    return "../../golden_traces";
+#endif
+}
+
 std::vector<std::vector<double>> load_csv(const std::string& filename) {
-    const std::string path = "../../golden_traces/" + filename;
+    const std::string path = golden_dir() + "/" + filename;
     std::ifstream fh(path);
     if (!fh.is_open()) {
         std::fprintf(stderr, "FAIL: could not open %s\n", path.c_str());

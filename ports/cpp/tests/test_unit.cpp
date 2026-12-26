@@ -5,6 +5,8 @@
 #include <cstdlib>
 
 #include "quadpoc/attitude.hpp"
+#include "quadpoc/controller.hpp"
+#include "quadpoc/estimator.hpp"
 #include "quadpoc/mixer.hpp"
 #include "quadpoc/params.hpp"
 #include "quadpoc/pid.hpp"
@@ -98,6 +100,137 @@ void test_mixer_round_trip_and_yaw_first() {
         out_sat.tau_achieved[2] > 0.0f && out_sat.tau_achieved[2] < tau_big_yaw[2],
         "yaw scaled down"
     );
+
+    const quadpoc::Vec3 tau_overload{2.0f, -1.0f, 0.2f};
+    const auto out_ov = quadpoc::mix(veh.hover_thrust(), tau_overload, veh, true);
+    check(out_ov.saturated, "overload saturates");
+    for (std::size_t i = 0; i < 4; ++i) {
+        check(out_ov.thrusts[i] >= veh.t_min_per_motor() - 1e-6f, "overload >= t_min");
+        check(out_ov.thrusts[i] <= veh.t_max_per_motor() + 1e-6f, "overload <= t_max");
+    }
+    check(std::fabs(out_ov.tau_achieved[2]) < 1e-5f, "overload drops yaw to zero");
+    check(
+        out_ov.tau_achieved[0] > 0.0f && out_ov.tau_achieved[1] < 0.0f,
+        "overload preserves roll/pitch signs"
+    );
+    check(
+        std::fabs(
+            (out_ov.tau_achieved[0] / out_ov.tau_achieved[1]) -
+            (tau_overload[0] / tau_overload[1])
+        ) < 1e-4f,
+        "overload scales roll/pitch uniformly"
+    );
+}
+
+void test_pid_d_term_d_filter_and_anti_windup_modes() {
+    const float dt = 0.001f;
+    const float fc = 80.0f;
+    const float kd = 2.0f;
+    quadpoc::PidConfig cfg{};
+    cfg.kd = kd;
+    cfg.d_cutoff_hz = fc;
+    quadpoc::Pid pid{cfg};
+
+    const float alpha = dt / (dt + 1.0f / (quadpoc::kTau * fc));
+    float expected = 0.0f;
+    for (int k = 0; k < 25; ++k) {
+        const auto out = pid.step(0.0f, 0.0f, dt, 1.0f, 0.0f);
+        expected += alpha * (-kd * 1.0f - expected);
+        check(out.d < 0.0f, "D-term opposes positive rate");
+        check(std::fabs(out.d - expected) < 1e-5f, "D-filter exponential response");
+    }
+
+    quadpoc::PidConfig c_cfg{};
+    c_cfg.kp = 10.0f;
+    c_cfg.ki = 20.0f;
+    c_cfg.u_min = -5.0f;
+    c_cfg.u_max = 5.0f;
+    c_cfg.anti_windup = quadpoc::AntiWindupMode::Clamp;
+    quadpoc::Pid pid_clamp{c_cfg};
+    const auto out_sat = pid_clamp.step(2.0f, 0.0f, 0.01f);
+    check(out_sat.saturated, "clamp mode saturates");
+    check(pid_clamp.state.integral == 0.0f, "clamp mode freezes integral while pushing deeper");
+
+    quadpoc::PidConfig n_cfg = c_cfg;
+    n_cfg.anti_windup = quadpoc::AntiWindupMode::None;
+    quadpoc::Pid pid_none{n_cfg};
+    pid_none.step(2.0f, 0.0f, 0.01f);
+    check(std::fabs(pid_none.state.integral - 0.4f) < 1e-6f, "none mode integrates while saturated");
+}
+
+void test_shortest_path_and_thrust_vector_controls() {
+    const quadpoc::Quat q_est{1.0f, 0.0f, 0.0f, 0.0f};
+    const quadpoc::Quat q_pos = quadpoc::euler_to_quat(0.35f, -0.15f, 0.2f);
+    const quadpoc::Quat q_neg{-q_pos[0], -q_pos[1], -q_pos[2], -q_pos[3]};
+    const auto err_pos = quadpoc::quaternion_attitude_error(q_est, q_pos);
+    const auto err_neg = quadpoc::quaternion_attitude_error(q_est, q_neg);
+    check(err_pos[0] > 0.3f && err_pos[1] < -0.1f, "attitude error signs");
+    for (std::size_t i = 0; i < 3; ++i) {
+        check(std::fabs(err_pos[i] - err_neg[i]) < 1e-6f, "shortest-path double-cover parity");
+    }
+
+    const auto& veh = quadpoc::kDefaultParams.vehicle;
+    const float max_tilt = 0.4f;
+    const auto clamped =
+        quadpoc::thrust_vector_to_attitude({20.0f, 15.0f, 0.0f}, 0.0f, veh, max_tilt, 0.1f);
+    const auto& r_clamped = std::get<2>(clamped);
+    const float tilt = std::acos(std::clamp(r_clamped[2][2], -1.0f, 1.0f));
+    check(std::fabs(tilt - max_tilt) < 1e-4f, "tilt clamp caps inclination");
+
+    const auto floored =
+        quadpoc::thrust_vector_to_attitude({0.0f, 0.0f, -20.0f}, 0.0f, veh, 0.5f, 0.1f);
+    const float expected_t = veh.mass * 0.1f * veh.gravity;
+    check(std::fabs(std::get<0>(floored) - expected_t) < 1e-5f, "specific-force floor thrust");
+    check(std::fabs(std::get<2>(floored)[2][2] - 1.0f) < 1e-5f, "specific-force floor upright");
+
+    const float yaw = 1.1f;
+    const quadpoc::Vec3 a_des{1.5f, -1.0f, 0.5f};
+    const auto res = quadpoc::thrust_vector_to_attitude(a_des, yaw, veh, 0.6f, 0.1f);
+    const float t_des = std::get<0>(res);
+    const auto& q_ref = std::get<1>(res);
+    const auto& r_des = std::get<2>(res);
+    const quadpoc::Vec3 f_exp{
+        veh.mass * a_des[0],
+        veh.mass * a_des[1],
+        veh.mass * (a_des[2] + veh.gravity),
+    };
+    for (std::size_t i = 0; i < 3; ++i) {
+        check(std::fabs(t_des * r_des[i][2] - f_exp[i]) < 1e-4f, "thrust aligned with F_des");
+    }
+    const float heading_dot = r_des[0][0] * std::cos(yaw) + r_des[1][0] * std::sin(yaw);
+    check(heading_dot > 0.9f, "non-zero yaw heading not flipped");
+    const float yaw_x_b = std::atan2(r_des[1][0], r_des[0][0]);
+    check(std::fabs(yaw_x_b - yaw) < 0.05f, "non-zero yaw matches target");
+    const auto r_from_q = quadpoc::quat_to_r(q_ref);
+    for (std::size_t row = 0; row < 3; ++row) {
+        for (std::size_t col = 0; col < 3; ++col) {
+            check(std::fabs(r_from_q[row][col] - r_des[row][col]) < 1e-5f, "q_ref matches R_des");
+        }
+    }
+}
+
+void test_velocity_kf_and_accel_tilt() {
+    quadpoc::PositionVelocityKf kf(0.5f, 0.01f, 0.02f);
+    kf.reset({0.0f, 0.0f, 0.0f}, {2.0f, -1.0f, 0.5f});
+    const quadpoc::Vec3 v_true{0.5f, 0.3f, -0.2f};
+    for (int k = 1; k <= 2000; ++k) {
+        kf.predict({0.0f, 0.0f, 0.0f}, 0.001f);
+        if (k % 10 == 0) {
+            kf.update_velocity(v_true);
+        }
+    }
+    for (std::size_t i = 0; i < 3; ++i) {
+        check(std::fabs(kf.v[i] - v_true[i]) < 1e-3f, "velocity KF converges");
+    }
+
+    const float phi_true = 0.25f;
+    const float theta_true = -0.18f;
+    const auto q = quadpoc::euler_to_quat(phi_true, theta_true, 0.7f);
+    const auto r = quadpoc::quat_to_r(q);
+    const auto f_body = quadpoc::mat3_t_mul_vec3(r, {0.0f, 0.0f, 9.81f});
+    const auto tilt = quadpoc::accel_tilt_angles(f_body);
+    check(std::fabs(tilt.first - phi_true) < 1e-5f, "accel_tilt roll");
+    check(std::fabs(tilt.second - theta_true) < 1e-5f, "accel_tilt pitch");
 }
 
 }  // namespace
@@ -106,6 +239,9 @@ int main() {
     test_attitude_round_trips();
     test_pid_dom_and_zero_ki_guard();
     test_mixer_round_trip_and_yaw_first();
-    std::printf("C++ unit tests: 3/3 passed\n");
+    test_pid_d_term_d_filter_and_anti_windup_modes();
+    test_shortest_path_and_thrust_vector_controls();
+    test_velocity_kf_and_accel_tilt();
+    std::printf("C++ unit tests: 6/6 passed\n");
     return 0;
 }

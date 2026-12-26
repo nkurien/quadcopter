@@ -1,8 +1,11 @@
 //! Unit tests for `#![no_std]` math, attitude, PID, and mixer modules.
 
 use quadpoc_core::attitude::{
-    euler_to_quat, quat_conj, quat_exp, quat_mul, quat_to_euler, quat_to_r, r_to_quat,
+    euler_to_quat, mat3_t_mul_vec3, quat_conj, quat_exp, quat_mul, quat_to_euler, quat_to_r,
+    r_to_quat,
 };
+use quadpoc_core::controller::{quaternion_attitude_error, thrust_vector_to_attitude};
+use quadpoc_core::estimator::{accel_tilt_angles, PositionVelocityKf};
 use quadpoc_core::math::{asinf, atan2f, cosf, fabsf, hypotf, sinf, sqrtf, tanf};
 use quadpoc_core::mixer::{mix, thrusts_to_wrench};
 use quadpoc_core::params::DEFAULT_PARAMS;
@@ -130,4 +133,151 @@ fn mixer_round_trip_and_yaw_first_desaturation() {
     assert!((out_sat.tau_achieved[0] - tau_big_yaw[0]).abs() < 1e-5);
     assert!((out_sat.tau_achieved[1] - tau_big_yaw[1]).abs() < 1e-5);
     assert!(out_sat.tau_achieved[2] > 0.0 && out_sat.tau_achieved[2] < tau_big_yaw[2]);
+
+    // Roll + pitch overload drops yaw to zero and scales roll/pitch uniformly
+    let tau_overload = [2.0_f32, -1.0, 0.2];
+    let out_ov = mix(veh.hover_thrust(), tau_overload, veh, true);
+    assert!(out_ov.saturated);
+    for &t_i in &out_ov.thrusts {
+        assert!(t_i >= veh.t_min_per_motor() - 1e-6);
+        assert!(t_i <= veh.t_max_per_motor() + 1e-6);
+    }
+    assert!(out_ov.tau_achieved[2].abs() < 1e-5);
+    assert!(out_ov.tau_achieved[0] > 0.0 && out_ov.tau_achieved[1] < 0.0);
+    assert!(
+        ((out_ov.tau_achieved[0] / out_ov.tau_achieved[1]) - (tau_overload[0] / tau_overload[1]))
+            .abs()
+            < 1e-4
+    );
+}
+
+#[test]
+fn pid_d_term_sign_d_filter_and_anti_windup_modes() {
+    let dt = 0.001_f32;
+    let fc = 80.0_f32;
+    let kd = 2.0_f32;
+    let mut cfg = PidConfig::new(0.0);
+    cfg.kd = kd;
+    cfg.d_cutoff_hz = Some(fc);
+    let mut pid = Pid::new(cfg);
+
+    let alpha = dt / (dt + 1.0 / (core::f32::consts::TAU * fc));
+    let mut expected = 0.0_f32;
+    for _ in 0..25 {
+        let out = pid.step(0.0, 0.0, dt, Some(1.0), 0.0);
+        expected += alpha * (-kd * 1.0 - expected);
+        assert!(out.d < 0.0, "D-term must oppose positive rate");
+        assert!(
+            (out.d - expected).abs() < 1e-5,
+            "D-filter mismatch: got {} expected {}",
+            out.d,
+            expected
+        );
+    }
+
+    // Clamp mode freezes integration while pushing deeper into saturation, unwinds on reversal
+    let mut c_cfg = PidConfig::new(10.0);
+    c_cfg.ki = 20.0;
+    c_cfg.u_min = Some(-5.0);
+    c_cfg.u_max = Some(5.0);
+    c_cfg.anti_windup = AntiWindupMode::Clamp;
+    let mut pid_clamp = Pid::new(c_cfg);
+    let out_sat = pid_clamp.step(2.0, 0.0, 0.01, None, 0.0);
+    assert!(out_sat.saturated);
+    assert_eq!(pid_clamp.state.integral, 0.0);
+    // Negative error when saturated positive must integrate to unwind
+    let mut n_cfg = c_cfg;
+    n_cfg.anti_windup = AntiWindupMode::None;
+    let mut pid_none = Pid::new(n_cfg);
+    pid_none.step(2.0, 0.0, 0.01, None, 0.0);
+    assert!((pid_none.state.integral - 0.4).abs() < 1e-6);
+}
+
+#[test]
+fn shortest_path_quaternion_error_handles_double_cover() {
+    let q_est = [1.0_f32, 0.0, 0.0, 0.0];
+    let q_pos = euler_to_quat(0.35, -0.15, 0.2);
+    let q_neg = [-q_pos[0], -q_pos[1], -q_pos[2], -q_pos[3]];
+
+    let err_pos = quaternion_attitude_error(q_est, q_pos);
+    let err_neg = quaternion_attitude_error(q_est, q_neg);
+    assert!(err_pos[0] > 0.3 && err_pos[1] < -0.1);
+    for i in 0..3 {
+        assert!(
+            (err_pos[i] - err_neg[i]).abs() < 1e-6,
+            "double-cover mismatch on axis {i}"
+        );
+    }
+}
+
+#[test]
+fn thrust_vector_tilt_clamp_floor_and_nonzero_yaw() {
+    let veh = &DEFAULT_PARAMS.vehicle;
+
+    // Tilt clamp caps inclination to max_tilt_rad
+    let max_tilt = 0.4_f32;
+    let (_, _, r_clamped) =
+        thrust_vector_to_attitude([20.0, 15.0, 0.0], 0.0, veh, Some(max_tilt), 0.1);
+    let tilt = r_clamped[2][2].clamp(-1.0, 1.0).acos();
+    assert!((tilt - max_tilt).abs() < 1e-4, "tilt clamp failed: {tilt}");
+
+    // Upward specific-force floor prevents negative/zero thrust
+    let (t_floor, _, r_floor) =
+        thrust_vector_to_attitude([0.0, 0.0, -20.0], 0.0, veh, Some(0.5), 0.1);
+    let expected_t = veh.mass * 0.1 * veh.gravity;
+    assert!((t_floor - expected_t).abs() < 1e-5);
+    assert!((r_floor[2][2] - 1.0).abs() < 1e-5);
+
+    // Non-zero yaw aligns body +x heading with desired yaw (catches flipped yaw sign)
+    let yaw = 1.1_f32;
+    let a_des = [1.5_f32, -1.0, 0.5];
+    let (t_des, q_ref, r_des) = thrust_vector_to_attitude(a_des, yaw, veh, Some(0.6), 0.1);
+    let f_exp = [
+        veh.mass * a_des[0],
+        veh.mass * a_des[1],
+        veh.mass * (a_des[2] + veh.gravity),
+    ];
+    for i in 0..3 {
+        assert!((t_des * r_des[i][2] - f_exp[i]).abs() < 1e-4);
+    }
+    // Check heading: projection of x_b onto horizontal plane aligns with [cos(yaw), sin(yaw)]
+    let yaw_x_b = atan2f(r_des[1][0], r_des[0][0]);
+    let heading_dot = r_des[0][0] * cosf(yaw) + r_des[1][0] * sinf(yaw);
+    assert!(heading_dot > 0.9, "heading flipped: dot={heading_dot}");
+    assert!((yaw_x_b - yaw).abs() < 0.05, "yaw mismatch: {yaw_x_b}");
+    let r_from_q = quat_to_r(q_ref);
+    for row in 0..3 {
+        for col in 0..3 {
+            assert!((r_from_q[row][col] - r_des[row][col]).abs() < 1e-5);
+        }
+    }
+}
+
+#[test]
+fn velocity_kf_and_accel_tilt_angles_work() {
+    let mut kf = PositionVelocityKf::new(0.5, 0.01, 0.02);
+    kf.reset([0.0; 3], [2.0, -1.0, 0.5]);
+    let v_true = [0.5_f32, 0.3, -0.2];
+    for k in 1..=2000 {
+        kf.predict([0.0; 3], 0.001);
+        if k % 10 == 0 {
+            kf.update_velocity(v_true);
+        }
+    }
+    for (i, &v_exp) in v_true.iter().enumerate() {
+        assert!(
+            (kf.v[i] - v_exp).abs() < 1e-3,
+            "velocity KF failed on axis {i}: {}",
+            kf.v[i]
+        );
+    }
+
+    let phi_true = 0.25_f32;
+    let theta_true = -0.18_f32;
+    let q = euler_to_quat(phi_true, theta_true, 0.7);
+    let r = quat_to_r(q);
+    let f_body = mat3_t_mul_vec3(&r, [0.0, 0.0, 9.81]);
+    let (phi_rec, theta_rec) = accel_tilt_angles(f_body);
+    assert!((phi_rec - phi_true).abs() < 1e-5);
+    assert!((theta_rec - theta_true).abs() < 1e-5);
 }
