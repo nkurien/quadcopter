@@ -16,7 +16,7 @@ import numpy as np
 
 from quadpoc.attitude import quat_to_euler, quat_to_R
 from quadpoc.dynamics import RigidBodyState
-from quadpoc.params import Params
+from quadpoc.params import Params, ceil_ticks
 
 _E3 = np.array([0.0, 0.0, 1.0], dtype=np.float64)
 
@@ -50,6 +50,10 @@ class SensorSuite:
         self.seed = int(seed)
         self.include_yaw_ref = include_yaw_ref
         self.sensor_latency_s = float(sensor_latency_s)
+        if not math.isfinite(self.sensor_latency_s) or self.sensor_latency_s < 0.0:
+            raise ValueError(
+                f"sensor_latency_s must be finite and >= 0, got {self.sensor_latency_s}"
+            )
         self._gyro_bias_init = (
             np.array(params.sensors.gyro_bias_init, dtype=np.float64)
             if gyro_bias_init is None
@@ -63,11 +67,7 @@ class SensorSuite:
         self.rng = np.random.default_rng(self.seed)
         self.gyro_bias = self._gyro_bias_init.copy()
         self.accel_bias = self._accel_bias_init.copy()
-        self._delay_depth = (
-            math.ceil(self.sensor_latency_s / params.rates.dt_imu)
-            if self.sensor_latency_s > 0.0
-            else 0
-        )
+        self._delay_depth = ceil_ticks(self.sensor_latency_s, params.rates.dt_imu)
         self._delay_buf: deque[SensorMeasurement] = deque()
 
     @property
@@ -109,8 +109,15 @@ class SensorSuite:
             include_pos: Emit noisy external position measurement on this tick (100 Hz).
             include_vel: Emit noisy external velocity measurement on this tick.
         """
-        if dt <= 0.0:
+        if not math.isfinite(dt) or dt <= 0.0:
             raise ValueError(f"dt must be positive, got {dt}")
+        if self._delay_depth > 0 and not math.isclose(
+            dt, self.params.rates.dt_imu, rel_tol=1e-6, abs_tol=1e-9
+        ):
+            raise ValueError(
+                f"dt ({dt}) must match configured dt_imu ({self.params.rates.dt_imu}) "
+                "when sensor_latency_s > 0"
+            )
         sens = self.params.sensors
         g = self.params.vehicle.gravity
 
@@ -133,7 +140,13 @@ class SensorSuite:
         accel_noise = self.rng.normal(0.0, sigma_a_d, size=3) if sigma_a_d > 0.0 else np.zeros(3)
         accel_meas = specific_force + self.accel_bias + accel_noise
 
-        yaw_meas = float(quat_to_euler(state.q)[2]) if self.include_yaw_ref else None
+        yaw_meas: float | None = None
+        if self.include_yaw_ref:
+            yaw_true = float(quat_to_euler(state.q)[2])
+            yaw_noise = (
+                float(self.rng.normal(0.0, sens.yaw_noise_std)) if sens.yaw_noise_std > 0.0 else 0.0
+            )
+            yaw_meas = yaw_true + yaw_noise
         pos_meas: np.ndarray | None = None
         if include_pos:
             pos_noise = (
@@ -164,8 +177,16 @@ class SensorSuite:
         if self._delay_depth == 0:
             return meas
         if not self._delay_buf:
+            init_fill = SensorMeasurement(
+                t=meas.t,
+                gyro=meas.gyro.copy(),
+                accel=meas.accel.copy(),
+                yaw=meas.yaw,
+                pos=None,
+                vel=None,
+            )
             for _ in range(self._delay_depth):
-                self._delay_buf.append(meas)
+                self._delay_buf.append(init_fill)
         oldest = self._delay_buf.popleft()
         self._delay_buf.append(meas)
         return oldest

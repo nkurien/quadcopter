@@ -25,7 +25,7 @@ from quadpoc.controllers import PID, PIDConfig
 from quadpoc.dynamics import RigidBodyState, f, step_rigid_body
 from quadpoc.mixer import mix
 from quadpoc.motor import MotorBank, rotor_thrusts, thrusts_to_wrench
-from quadpoc.params import Params, load_params
+from quadpoc.params import Params, ceil_ticks, load_params
 from quadpoc.sim import (
     DelayBuffer,
     RunArchive,
@@ -316,7 +316,7 @@ def measure_open_loop_rate_pm_sim(
     t_end = cycles * (2.0 * math.pi / wc)
     n_steps = round(t_end / dt)
 
-    delay_ticks = math.ceil(latency_s / dt) if latency_s > 0.0 else 0
+    delay_ticks = ceil_ticks(latency_s, dt)
     hover_omega = np.full(4, veh.omega_hover, dtype=np.float64)
     cmd_delay = DelayBuffer(delay_ticks, hover_omega)
     motors = MotorBank(params)

@@ -20,6 +20,17 @@ import yaml
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parents[2] / "configs" / "vehicle.yaml"
 
 
+def ceil_ticks(delay_s: float, dt: float) -> int:
+    """Convert non-negative delay duration to integer ticks without FP overshoot."""
+    if not math.isfinite(delay_s) or delay_s < 0.0:
+        raise ValueError(f"delay_s must be finite and >= 0, got {delay_s}")
+    if not math.isfinite(dt) or dt <= 0.0:
+        raise ValueError(f"dt must be finite and > 0, got {dt}")
+    if delay_s == 0.0:
+        return 0
+    return max(1, math.ceil(delay_s / dt - 1e-12))
+
+
 def _require_mapping(obj: Any, name: str) -> dict[str, Any]:
     if not isinstance(obj, dict):
         raise ValueError(f"{name} must be a mapping, got {type(obj).__name__}")
@@ -319,6 +330,7 @@ class SensorParams:
     accel_bias_init: tuple[float, float, float]
     pos_noise_std: float
     vel_noise_std: float
+    yaw_noise_std: float = 0.0
 
     def __post_init__(self) -> None:
         _check_nonneg(self.gyro_noise_density, "sensors.gyro_noise_density")
@@ -328,6 +340,7 @@ class SensorParams:
         _check_vec3(self.accel_bias_init, "sensors.accel_bias_init")
         _check_nonneg(self.pos_noise_std, "sensors.pos_noise_std")
         _check_nonneg(self.vel_noise_std, "sensors.vel_noise_std")
+        _check_nonneg(self.yaw_noise_std, "sensors.yaw_noise_std")
 
 
 @dataclass(frozen=True)
@@ -592,6 +605,7 @@ def load_params(path: Path | str | None = None) -> Params:
             "pos_noise_std",
             "vel_noise_std",
         },
+        {"yaw_noise_std"},
     )
     sensors = SensorParams(
         gyro_noise_density=_strict_float(s["gyro_noise_density"], "sensors.gyro_noise_density"),
@@ -601,6 +615,7 @@ def load_params(path: Path | str | None = None) -> Params:
         accel_bias_init=_vec3(s["accel_bias_init"], "sensors.accel_bias_init"),
         pos_noise_std=_strict_float(s["pos_noise_std"], "sensors.pos_noise_std"),
         vel_noise_std=_strict_float(s["vel_noise_std"], "sensors.vel_noise_std"),
+        yaw_noise_std=_strict_float(s.get("yaw_noise_std", 0.0), "sensors.yaw_noise_std"),
     )
 
     e = _check_keys(

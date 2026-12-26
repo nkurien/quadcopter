@@ -125,8 +125,21 @@ class TestReproducibleRunMetadata:
         assert arch.metadata["controller"]["anti_windup"] == "clamp"
 
     def test_s8_logs_zero_effective_latency(self, params: Params) -> None:
-        arch = run_scenario_s8(params, tau_m=0.02, kp=0.1, kd=0.02, t_end=0.02)
+        arch = run_scenario_s8(
+            params, tau_m=0.02, kp=0.1, kd=0.02, yaw_kp=0.2, yaw_kd=0.08, t_end=0.02
+        )
         assert arch.metadata["latency_s"] == pytest.approx(0.0)
+        assert arch.metadata["yaw_kp"] == pytest.approx(0.2)
+        assert arch.metadata["yaw_kd"] == pytest.approx(0.08)
+
+    def test_ceil_ticks_avoids_floating_point_overshoot(self) -> None:
+        from quadpoc.params import ceil_ticks
+
+        # 0.0003 / 0.0001 == 3.0000000000000004 in IEEE-754 (raw math.ceil gives 4)
+        assert ceil_ticks(0.0003, 0.0001) == 3
+        assert ceil_ticks(0.003, 0.0005) == 6
+        assert ceil_ticks(0.0, 0.0005) == 0
+        assert ceil_ticks(0.00031, 0.0001) == 4
 
     def test_get_git_revision_anchors_to_repo_root_and_flags_dirty(
         self,

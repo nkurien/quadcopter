@@ -75,6 +75,11 @@ class TestMotorDynamics:
         assert tau_with_jr[2] < tau_no_jr[2]
         assert rotor_thrusts(bank_jr.omega, v_jr).shape == (4,)
 
+        # Default MotorBank enables rotor_inertia when configured (P1.3)
+        bank_default = MotorBank(v_jr, omega0=v_jr.omega_hover)
+        _, tau_default = bank_default.step(cmd, params.rates.dt)
+        np.testing.assert_allclose(tau_default, tau_with_jr, atol=1e-14)
+
     def test_zero_lag_instant_step_reset_and_validation(self, params: Params) -> None:
         # Arrange
         v_inst = VehicleParams(**{**params.vehicle.__dict__, "tau_m": 0.0})

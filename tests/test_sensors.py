@@ -200,3 +200,52 @@ class TestSensorNoiseBiasAndReproducibility:
         )
         with pytest.raises(ValueError, match="dt must be positive"):
             sensors.sample(state, np.zeros(3), dt=0.0)
+
+    def test_sensor_delay_buffer_does_not_duplicate_initial_position_or_velocity(
+        self,
+        params: Params,
+    ) -> None:
+        # Arrange
+        p_clean = _noiseless_params(params)
+        dt = p_clean.rates.dt_imu
+        delay_ticks = 3
+        sensors = SensorSuite(p_clean, seed=0, sensor_latency_s=delay_ticks * dt)
+        state = RigidBodyState.hover(p=(1.0, 2.0, 3.0))
+
+        # Act: emit pos and vel ONLY on tick 0
+        outputs = [
+            sensors.sample(
+                state,
+                np.zeros(3),
+                dt=dt,
+                t=k * dt,
+                include_pos=(k == 0),
+                include_vel=(k == 0),
+            )
+            for k in range(6)
+        ]
+
+        # Assert: pos/vel appear exactly once at k == delay_ticks, never duplicated at startup
+        pos_ticks = [k for k, m in enumerate(outputs) if m.pos is not None]
+        vel_ticks = [k for k, m in enumerate(outputs) if m.vel is not None]
+        assert pos_ticks == [delay_ticks]
+        assert vel_ticks == [delay_ticks]
+
+    def test_sensor_rejects_negative_latency_and_mismatched_delay_dt(self, params: Params) -> None:
+        with pytest.raises(ValueError, match="sensor_latency_s"):
+            SensorSuite(params, seed=0, sensor_latency_s=-0.001)
+
+        sensors = SensorSuite(params, seed=0, sensor_latency_s=0.003)
+        with pytest.raises(ValueError, match="dt_imu"):
+            sensors.sample(RigidBodyState.hover(), np.zeros(3), dt=0.004)
+
+    def test_optional_yaw_noise_std_adds_gaussian_noise_when_nonzero(self, params: Params) -> None:
+        assert params.sensors.yaw_noise_std == pytest.approx(0.0)
+        p_yaw = dataclasses.replace(
+            params,
+            sensors=dataclasses.replace(params.sensors, yaw_noise_std=0.05),
+        )
+        sensors = SensorSuite(p_yaw, seed=11)
+        state = RigidBodyState.hover()
+        yaws = np.array([sensors.sample(state, np.zeros(3), dt=0.001).yaw for _ in range(2000)])
+        assert float(np.std(yaws)) == pytest.approx(0.05, rel=0.08)

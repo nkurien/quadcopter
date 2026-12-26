@@ -107,7 +107,7 @@ class MotorBank:
         params: Params | VehicleParams,
         *,
         omega0: np.ndarray | float | None = None,
-        include_rotor_inertia: bool = False,
+        include_rotor_inertia: bool = True,
     ) -> None:
         self.vehicle = _vehicle(params)
         self.include_rotor_inertia = include_rotor_inertia

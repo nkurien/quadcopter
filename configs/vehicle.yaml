@@ -51,6 +51,7 @@ sensors:
   accel_bias_init: [0.0, 0.0, 0.0]   # m/s^2
   pos_noise_std: 0.01                # m
   vel_noise_std: 0.02                # m/s
+  yaw_noise_std: 0.0                 # rad (optional external heading noise; 0 matches ch12)
 
 estimator:
   complementary_tau: 1.5             # s (eq:cfdiscrete, fig:estimators)

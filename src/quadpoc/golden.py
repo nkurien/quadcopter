@@ -19,7 +19,7 @@ from quadpoc.dynamics import RigidBodyState, f, step_rigid_body
 from quadpoc.estimator import MahonyEstimator, PerfectEstimator, StateEstimate
 from quadpoc.mixer import mix
 from quadpoc.motor import MotorBank
-from quadpoc.params import Params, load_params
+from quadpoc.params import Params, ceil_ticks, load_params
 from quadpoc.sensors import SensorSuite
 from quadpoc.sim import DelayBuffer
 
@@ -53,7 +53,7 @@ def export_attitude_trace(
     rates = params.rates
     dt = rates.dt
     n_steps = round(t_end / dt)
-    delay_ticks = math.ceil(rates.latency_s / dt) if rates.latency_s > 0.0 else 0
+    delay_ticks = ceil_ticks(rates.latency_s, dt)
 
     state = RigidBodyState.hover(p=(0.0, 0.0, 1.0))
     est_mod = PerfectEstimator()
@@ -147,7 +147,7 @@ def export_cascade_trace(
     rates = params.rates
     dt = rates.dt
     n_steps = round(t_end / dt)
-    delay_ticks = math.ceil(rates.latency_s / dt) if rates.latency_s > 0.0 else 0
+    delay_ticks = ceil_ticks(rates.latency_s, dt)
 
     p0 = np.array([0.0, 0.0, 1.0], dtype=np.float64)
     p_ref = np.asarray(p_target, dtype=np.float64)
@@ -262,7 +262,7 @@ def export_mahony_hover_trace(
     rates = params.rates
     dt = rates.dt
     n_steps = round(t_end / dt)
-    delay_ticks = math.ceil(rates.latency_s / dt) if rates.latency_s > 0.0 else 0
+    delay_ticks = ceil_ticks(rates.latency_s, dt)
 
     p0 = np.array([0.0, 0.0, 1.0], dtype=np.float64)
     q_ref = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64)

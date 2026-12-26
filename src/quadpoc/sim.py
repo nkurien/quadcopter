@@ -42,7 +42,7 @@ from quadpoc.estimator import (
 )
 from quadpoc.mixer import mix
 from quadpoc.motor import MotorBank
-from quadpoc.params import Params
+from quadpoc.params import Params, ceil_ticks
 from quadpoc.sensors import SensorSuite
 
 __all__ = [
@@ -360,7 +360,7 @@ def run_attitude_sim(
     delay_s = rates.latency_s if latency_s is None else float(latency_s)
     _validate_sim_args(t_end, dt, delay_s)
     n_steps = round(t_end / dt)
-    delay_ticks = math.ceil(delay_s / dt) if delay_s > 0.0 else 0
+    delay_ticks = ceil_ticks(delay_s, dt)
 
     state = RigidBodyState.hover() if initial_state is None else initial_state
     est_mod: Estimator = PerfectEstimator() if estimator is None else estimator
@@ -611,7 +611,7 @@ def run_rate_sim(
     delay_s = rates.latency_s if latency_s is None else float(latency_s)
     _validate_sim_args(t_end, dt, delay_s)
     n_steps = round(t_end / dt)
-    delay_ticks = math.ceil(delay_s / dt) if delay_s > 0.0 else 0
+    delay_ticks = ceil_ticks(delay_s, dt)
 
     kp_vals = params.gains.rate.kp if kw is None else kw
     rate_pids = [
@@ -765,6 +765,8 @@ def run_scenario_s8(
     tau_m: float,
     kp: float,
     kd: float,
+    yaw_kp: float = 0.1,
+    yaw_kd: float = 0.05,
     step_deg: float = 5.0,
     t_end: float = 2.5,
     seed: int = 0,
@@ -778,8 +780,8 @@ def run_scenario_s8(
     n_steps = round(t_end / dt)
 
     ctrl = SingleLoopPDController(
-        kp=(float(kp), float(kp), 0.1),
-        kd=(float(kd), float(kd), 0.05),
+        kp=(float(kp), float(kp), float(yaw_kp)),
+        kd=(float(kd), float(kd), float(yaw_kd)),
     )
     est_mod = PerfectEstimator()
     state = RigidBodyState.hover(p=(0.0, 0.0, 1.0))
@@ -812,6 +814,8 @@ def run_scenario_s8(
         "tau_m": float(tau_m),
         "kp": float(kp),
         "kd": float(kd),
+        "yaw_kp": float(yaw_kp),
+        "yaw_kd": float(yaw_kd),
         "step_deg": float(step_deg),
         "latency_s": 0.0,
         "dt": float(dt),
@@ -854,7 +858,7 @@ def run_sim(
     delay_s = rates.latency_s if latency_s is None else float(latency_s)
     _validate_sim_args(t_end, dt, delay_s)
     n_steps = round(t_end / dt)
-    delay_ticks = math.ceil(delay_s / dt) if delay_s > 0.0 else 0
+    delay_ticks = ceil_ticks(delay_s, dt)
 
     state = RigidBodyState.hover() if initial_state is None else initial_state
     est_mod: Estimator = PerfectEstimator() if estimator is None else estimator
