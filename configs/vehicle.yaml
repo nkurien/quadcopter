@@ -31,6 +31,7 @@ gains:
   position:
     kp: [0.5, 0.5, 1.0]              # s^-1
     max_tilt_deg: 30.0               # deg (safety tilt clamp on thrust vector)
+    min_specific_force_g: 0.1        # multiple of g (upward specific-force floor)
 
 rates:
   dt: 0.0005                         # s (0.5 ms base physics tick, RK4)
@@ -85,3 +86,10 @@ one_axis:
     w_min: 1.0                       # rad/s
     w_max: 1000.0                    # rad/s
     n_points: 800
+
+# Acceptance scenario parameters (ch12_validation.tex, tab:scenarios)
+scenarios:
+  s6:
+    step_deg: 60.0                   # deg roll step
+    thrust_fraction: 0.96            # fraction of 4 * T_max to sustain motor saturation
+    desaturate: false                # disable collective shift so saturation causes windup

@@ -70,7 +70,7 @@ m = 0.50 kg, ell = 0.125 m, Jxx = Jyy = 3.0e-3, Jzz = 5.5e-3 kg·m², kT = 3.0e-
 
 1. **The controller never sees true state.** It gets the estimate and references only. A `Perfect` estimator exists as a named, deliberate exception for debugging.
 2. `dynamics.py` is the only place the nonlinear model lives. Keep controller, mixer and estimator as pure functions of inputs plus a small explicit state (integrators, filter states), so they port to C++/Rust unchanged.
-3. Single `PID` class reused by every loop: derivative on measurement, first-order D filter, optional feedforward, back-calculation anti-windup fed by the mixer's `saturated` flag.
+3. Single `PID` class reused by every loop: derivative on measurement, first-order D filter, optional feedforward, back-calculation anti-windup fed by the mixer's `saturated` flag and achieved torque (`tau_achieved`).
 4. Mixer desaturation shifts collective thrust to preserve torque, then scales yaw first (`ch05`).
 5. Seed every random generator. Every run writes config, seed and git revision with its log. Plots come from logs only.
 6. All parameters come from the config file. No magic numbers in modules.

@@ -114,6 +114,7 @@ class VelocityGains:
 class PositionGains:
     kp: tuple[float, float, float]
     max_tilt_rad: float
+    min_specific_force_g: float
 
 
 @dataclass(frozen=True)
@@ -226,6 +227,22 @@ class OneAxisParams:
 
 
 @dataclass(frozen=True)
+class S6ScenarioParams:
+    """Scenario S6 saturated step configuration (ch12_validation.tex, tab:scenarios)."""
+
+    step_deg: float
+    thrust_fraction: float
+    desaturate: bool
+
+
+@dataclass(frozen=True)
+class ScenariosParams:
+    """Acceptance scenario parameters (ch12_validation.tex)."""
+
+    s6: S6ScenarioParams
+
+
+@dataclass(frozen=True)
 class Params:
     """Top-level immutable configuration container."""
 
@@ -235,6 +252,7 @@ class Params:
     sensors: SensorParams
     estimator: EstimatorParams
     one_axis: OneAxisParams
+    scenarios: ScenariosParams
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -279,7 +297,8 @@ def load_params(path: Path | str | None = None) -> Params:
         ),
         position=PositionGains(
             kp=_vec3(g["position"]["kp"], "gains.position.kp"),
-            max_tilt_rad=math.radians(float(g["position"].get("max_tilt_deg", 30.0))),
+            max_tilt_rad=math.radians(float(g["position"]["max_tilt_deg"])),
+            min_specific_force_g=float(g["position"]["min_specific_force_g"]),
         ),
     )
 
@@ -350,6 +369,15 @@ def load_params(path: Path | str | None = None) -> Params:
         ),
     )
 
+    s6_raw = raw["scenarios"]["s6"]
+    scenarios = ScenariosParams(
+        s6=S6ScenarioParams(
+            step_deg=float(s6_raw["step_deg"]),
+            thrust_fraction=float(s6_raw["thrust_fraction"]),
+            desaturate=bool(s6_raw["desaturate"]),
+        ),
+    )
+
     return Params(
         vehicle=vehicle,
         gains=gains,
@@ -357,4 +385,5 @@ def load_params(path: Path | str | None = None) -> Params:
         sensors=sensors,
         estimator=estimator,
         one_axis=one_axis,
+        scenarios=scenarios,
     )

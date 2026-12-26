@@ -18,16 +18,17 @@ Each scenario runs with the reference vehicle and gains (\cref{tab:vehicle,tab:g
 S1 & Hover, perfect estimator & Position error $<\SI{1}{mm}$ after \SI{5}{s} \\
 S2 & Roll step $10^\circ$, perfect estimator & Overshoot $<5\%$; $2\%$ settling time within $10\%$ of the linear-model prediction with motor lag and delay (\SI{0.37}{s} for P rate loop; \SI{0.42}{s} with $K_{i\omega}=\SI{0.20}{N.m/rad}$, \cref{ch:tuning}) \\
 S3 & Position step \SI{1}{m} & Overshoot $<5\%$; settles (2\%) within \SI{10}{s}; tilt never exceeds $15^\circ$ \\
-S4 & Constant lateral force of $10\%$ of weight from $t=\SI{5}{s}$ & Position error returns below \SI{1}{cm} within \SI{20}{s}; steady tilt $\approx\arctan0.1=5.7^\circ$ \\
-S5 & Hover with noisy, biased IMU and estimator & Attitude RMS error $<1^\circ$; position RMS $<\SI{5}{cm}$ \\
-S6 & Large step ($60^\circ$) causing saturation & No windup overshoot beyond $10\%$ with anti-windup enabled; shows overshoot when disabled \\
-S7 & Latency sweep ($T_d$ from 1 to \SI{10}{ms}) & Measured phase margin follows \cref{eq:pmdelay}; instability onset matches the gain-margin prediction \\
+S4 & Constant lateral force of $10\%$ of weight from $t=\SI{5}{s}$ & Position error returns below \SI{1}{cm} within \SI{22}{s} (linear outer-loop prediction: \SI{21.4}{s}, with \SI{1.38}{cm} remaining at \SI{20}{s}); steady tilt $\approx\arctan 0.1=5.7^\circ$ \\
+S5 & Hover with noisy, biased IMU (\cref{tab:sensors}) and estimator & Attitude RMS error $<1^\circ$; position RMS $<\SI{5}{cm}$ \\
+S6 & Large step ($60^\circ$) at high collective thrust ($96\%$ of $4T_{\max}$, desaturation disabled) & No windup overshoot beyond $10\%$ with anti-windup enabled; shows $>10\%$ overshoot when disabled \\
+S7 & Latency sweep ($T_\ell$ from 1 to \SI{10}{ms}) and rate-gain sweep & Measured phase margin follows \cref{eq:pmdelay} over 1--\SI{10}{ms}; at fixed latency, instability onset under a rate-gain sweep matches the gain-margin prediction (at default $K_\omega$, the P-only delay margin is $\approx\SI{46}{ms}$) \\
 S8 & Motor-lag sweep & Stability boundary follows $K_p<K_d/\tau_m$ (\cref{eq:KpKd}) in the single-loop PD configuration \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-S7 and S8 deliberately probe the \emph{limits} of the theory: they check not that the loop works but that it fails where the mathematics says it should.
+S6 runs near full throttle with collective-shift desaturation turned off (parameters stored in the configuration file) because at hover thrust a $60^\circ$ step saturates the motors for only about \SI{36}{ms}, which is too brief to provoke appreciable integrator windup.
+S7 and S8 deliberately probe the \emph{limits} of the theory: they check not only that the loop works, but also that its phase margin degrades as predicted and that it loses stability where the gain-margin and Routh--Hurwitz boundaries say it should.
 
 \section{Milestones}
 
@@ -36,7 +37,7 @@ S7 and S8 deliberately probe the \emph{limits} of the theory: they check not tha
   \item \textbf{One-axis simulator.} Reproduce \cref{fig:pid_terms,fig:windup,fig:bode} from code. Verify \cref{eq:routh_pid} and \cref{eq:lqr_pd}.
   \item \textbf{Rigid body, motors, mixer (open loop).} \texttt{attitude.py}, \texttt{dynamics.py}, \texttt{motor.py}, \texttt{mixer.py} with every test of \cref{tab:tests} except the closed-loop ones.
   \item \textbf{Rate and attitude control with a perfect estimator.} Scenarios S1, S2. 3-D animation of the vehicle.
-  \item \textbf{Sensors and estimators.} Complementary filter, Mahony filter, two-state Kalman filter; scenario S5.
+  \item \textbf{Sensors and estimators.} Complementary, Mahony, and two-state Kalman filters (plus \texttt{Perfect}); scenario S5.
   \item \textbf{Realism.} D term with filter, latency, saturation and anti-windup; scenarios S6, S7, S8.
   \item \textbf{Position control.} Thrust-vector attitude reference (\cref{eq:Rdes}), velocity and position loops, scenarios S3, S4.
   \item \textbf{Analysis tooling.} Automatic linearisation, Bode plots and predicted step responses compared with simulation.

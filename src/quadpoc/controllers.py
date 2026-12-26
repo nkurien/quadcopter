@@ -350,6 +350,7 @@ def thrust_vector_to_attitude(
     params: Params | VehicleParams,
     *,
     max_tilt_rad: float | None = None,
+    min_specific_force_g: float | None = None,
 ) -> tuple[float, np.ndarray, np.ndarray]:
     """Convert desired world acceleration and yaw to (T, q_ref, R_des) (eq:Fdes, eq:Tzdes, eq:Rdes).
 
@@ -361,7 +362,11 @@ def thrust_vector_to_attitude(
     g = veh.gravity
 
     # Ensure positive upward specific force so z_B_des stays well-defined
-    az_plus_g = max(float(a_vec[2]) + g, 0.1 * g)
+    if min_specific_force_g is None:
+        floor_g = params.gains.position.min_specific_force_g if isinstance(params, Params) else 0.1
+    else:
+        floor_g = float(min_specific_force_g)
+    az_plus_g = max(float(a_vec[2]) + g, floor_g * g)
     ax, ay = float(a_vec[0]), float(a_vec[1])
     if max_tilt_rad is not None and max_tilt_rad > 0.0:
         max_horiz = az_plus_g * math.tan(max_tilt_rad)
@@ -495,6 +500,7 @@ class CascadedController:
             float(yaw_ref),
             self.params,
             max_tilt_rad=self.max_tilt_rad,
+            min_specific_force_g=self.params.gains.position.min_specific_force_g,
         )
         return self.t_cmd, self.q_ref.copy()
 

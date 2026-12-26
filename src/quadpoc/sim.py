@@ -629,15 +629,20 @@ def run_scenario_s6(
     params: Params,
     *,
     anti_windup: AntiWindupMode = "backcalc",
-    step_deg: float = 60.0,
-    thrust_fraction: float = 0.96,
-    desaturate: bool = False,
+    step_deg: float | None = None,
+    thrust_fraction: float | None = None,
+    desaturate: bool | None = None,
     t_end: float = 2.5,
     seed: int = 0,
 ) -> RunArchive:
     """Scenario S6: large 60 deg step causing motor saturation with/without anti-windup."""
-    q_target = euler_to_quat(math.radians(step_deg), 0.0, 0.0)
-    T_cmd = float(thrust_fraction) * 4.0 * params.vehicle.t_max_per_motor
+    s6_cfg = params.scenarios.s6
+    step = s6_cfg.step_deg if step_deg is None else float(step_deg)
+    frac = s6_cfg.thrust_fraction if thrust_fraction is None else float(thrust_fraction)
+    desat = s6_cfg.desaturate if desaturate is None else bool(desaturate)
+
+    q_target = euler_to_quat(math.radians(step), 0.0, 0.0)
+    T_cmd = frac * 4.0 * params.vehicle.t_max_per_motor
     ctrl = AttitudeRateController(params, anti_windup=anti_windup)
     return run_attitude_sim(
         params,
@@ -646,7 +651,7 @@ def run_scenario_s6(
         thrust_fn=lambda _t, _e: T_cmd,
         initial_state=RigidBodyState.hover(p=(0.0, 0.0, 1.0)),
         controller=ctrl,
-        desaturate=desaturate,
+        desaturate=desat,
         seed=seed,
         scenario=f"S6_saturated_step_{anti_windup}",
     )
