@@ -8,4 +8,5 @@ __pycache__/
 dist/
 build/
 runs/
+ports/rust/target/
 .DS_Store
