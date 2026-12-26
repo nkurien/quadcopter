@@ -13,6 +13,7 @@ from collections import deque
 from collections.abc import Callable
 import dataclasses
 from dataclasses import dataclass
+import functools
 import json
 import math
 from pathlib import Path
@@ -67,17 +68,75 @@ __all__ = [
 ]
 
 
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+@functools.lru_cache(maxsize=1)
 def get_git_revision() -> str:
-    """Return short git commit hash, or 'untracked' if unavailable."""
+    """Return short git commit hash anchored to repo root, with '-dirty' if modified."""
     try:
-        out = subprocess.check_output(
+        rev = subprocess.check_output(
             ["git", "rev-parse", "--short", "HEAD"],
+            cwd=_REPO_ROOT,
             stderr=subprocess.DEVNULL,
             text=True,
         ).strip()
-        return out or "untracked"
+        if not rev:
+            return "untracked"
+        status = subprocess.check_output(
+            ["git", "status", "--porcelain", "--untracked-files=no"],
+            cwd=_REPO_ROOT,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        ).strip()
+        return f"{rev}-dirty" if status else rev
     except Exception:
         return "untracked"
+
+
+def _json_default(obj: Any) -> Any:
+    if isinstance(obj, np.generic):
+        return obj.item()
+    if isinstance(obj, np.ndarray):
+        return obj.tolist()
+    if isinstance(obj, Path):
+        return str(obj)
+    raise TypeError(f"Object of type {type(obj).__name__} is not JSON serializable")
+
+
+def _validate_sim_args(t_end: float, dt: float, latency_s: float = 0.0) -> None:
+    if not math.isfinite(dt) or dt <= 0.0:
+        raise ValueError(f"dt must be finite and > 0, got {dt}")
+    if not math.isfinite(t_end) or t_end < 0.0:
+        raise ValueError(f"t_end must be finite and >= 0, got {t_end}")
+    if not math.isfinite(latency_s) or latency_s < 0.0:
+        raise ValueError(f"latency_s must be finite and >= 0, got {latency_s}")
+
+
+def _sensor_metadata(sensors: SensorSuite | None) -> dict[str, Any] | None:
+    if sensors is None:
+        return None
+    return {
+        "seed": int(sensors.seed),
+        "gyro_bias_init": [float(x) for x in sensors.gyro_bias_init],
+        "accel_bias_init": [float(x) for x in sensors.accel_bias_init],
+        "sensor_latency_s": float(sensors.sensor_latency_s),
+        "include_yaw_ref": bool(sensors.include_yaw_ref),
+    }
+
+
+def _controller_metadata(ctrl: AttitudeRateController | CascadedController) -> dict[str, Any]:
+    inner = ctrl.inner if isinstance(ctrl, CascadedController) else ctrl
+    meta: dict[str, Any] = {
+        "type": type(ctrl).__name__,
+        "anti_windup": inner.anti_windup,
+        "enable_rate_integrator": bool(inner.enable_rate_integrator),
+        "enable_rate_d": bool(inner.enable_rate_d),
+        "enable_d_filter": bool(inner.enable_d_filter),
+    }
+    if isinstance(ctrl, CascadedController):
+        meta["max_tilt_rad"] = float(ctrl.max_tilt_rad)
+    return meta
 
 
 @dataclass
@@ -90,10 +149,14 @@ class RunArchive:
 
 def save_archive(archive: RunArchive, path: Path | str) -> Path:
     """Save metadata (config, seed, git revision) and time series into one .npz archive."""
+    if "__metadata__" in archive.series:
+        raise ValueError("series cannot contain reserved key '__metadata__'")
     out_path = Path(path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     payload: dict[str, Any] = dict(archive.series)
-    payload["__metadata__"] = np.array(json.dumps(archive.metadata), dtype=np.str_)
+    payload["__metadata__"] = np.array(
+        json.dumps(archive.metadata, default=_json_default), dtype=np.str_
+    )
     np.savez_compressed(out_path, **payload)
     return out_path
 
@@ -173,6 +236,7 @@ def run_one_axis(
     """
     if integrator not in ("rk4", "euler"):
         raise ValueError(f"Unsupported integrator: {integrator}")
+    _validate_sim_args(t_end, dt)
     step_fn = rk4_step if integrator == "rk4" else euler_step
 
     pid.reset()
@@ -278,7 +342,7 @@ def run_attitude_sim(
     desaturate: bool = True,
     integrator: IntegrationMethod = "rk4",
     f_ext_fn: Callable[[float], np.ndarray] | None = None,
-    seed: int = 0,
+    seed: int | None = None,
     scenario: str = "attitude",
 ) -> RunArchive:
     """Multi-rate 6-DOF closed-loop simulation for rate and attitude control (lst:loop).
@@ -293,19 +357,27 @@ def run_attitude_sim(
     """
     rates = params.rates
     dt = rates.dt
-    n_steps = round(t_end / dt)
     delay_s = rates.latency_s if latency_s is None else float(latency_s)
+    _validate_sim_args(t_end, dt, delay_s)
+    n_steps = round(t_end / dt)
     delay_ticks = math.ceil(delay_s / dt) if delay_s > 0.0 else 0
 
     state = RigidBodyState.hover() if initial_state is None else initial_state
     est_mod: Estimator = PerfectEstimator() if estimator is None else estimator
-    if sensors is None and not isinstance(est_mod, PerfectEstimator):
-        sensors = SensorSuite(params, seed=seed)
+    if sensors is None:
+        effective_seed = 0 if seed is None else int(seed)
+        if not isinstance(est_mod, PerfectEstimator):
+            sensors = SensorSuite(params, seed=effective_seed)
+            sensors.reset()
+    else:
+        if seed is not None:
+            sensors.reset(seed=seed)
+        else:
+            sensors.reset()
+        effective_seed = int(sensors.seed)
     ctrl = AttitudeRateController(params) if controller is None else controller
     motors = MotorBank(params)
 
-    if sensors is not None:
-        sensors.reset(seed=seed)
     est_mod.reset(state)
     ctrl.reset()
 
@@ -406,10 +478,12 @@ def run_attitude_sim(
 
     metadata: dict[str, Any] = {
         "scenario": scenario,
-        "seed": int(seed),
+        "seed": effective_seed,
         "git_revision": get_git_revision(),
         "integrator": integrator,
         "estimator": type(est_mod).__name__,
+        "controller": _controller_metadata(ctrl),
+        "sensors": _sensor_metadata(sensors),
         "dt": float(dt),
         "t_end": float(t_end),
         "latency_s": float(delay_s),
@@ -499,7 +573,7 @@ def run_scenario_s5(
     else:
         raise ValueError(f"Unsupported estimator_kind: {estimator_kind}")
 
-    return run_attitude_sim(
+    arch = run_attitude_sim(
         params,
         q_ref_fn=lambda _t: q_level,
         t_end=t_end,
@@ -509,6 +583,11 @@ def run_scenario_s5(
         seed=seed,
         scenario=f"S5_hover_noisy_{estimator_kind}",
     )
+    arch.metadata["scenario_params"] = {
+        "estimator_kind": estimator_kind,
+        "gyro_bias_deg_s": [float(b) for b in gyro_bias_deg_s],
+    }
+    return arch
 
 
 def run_rate_sim(
@@ -523,14 +602,15 @@ def run_rate_sim(
     latency_s: float | None = None,
     sensors: SensorSuite | None = None,
     desaturate: bool = True,
-    seed: int = 0,
+    seed: int | None = None,
     scenario: str = "rate_loop",
 ) -> RunArchive:
     """Inner-rate-loop-only 6-DOF simulation for S7 latency and D-filter tests."""
     rates = params.rates
     dt = rates.dt
-    n_steps = round(t_end / dt)
     delay_s = rates.latency_s if latency_s is None else float(latency_s)
+    _validate_sim_args(t_end, dt, delay_s)
+    n_steps = round(t_end / dt)
     delay_ticks = math.ceil(delay_s / dt) if delay_s > 0.0 else 0
 
     kp_vals = params.gains.rate.kp if kw is None else kw
@@ -551,7 +631,13 @@ def run_rate_sim(
     state = RigidBodyState.hover(p=(0.0, 0.0, 1.0))
     motors = MotorBank(params)
     if sensors is not None:
-        sensors.reset(seed=seed)
+        if seed is not None:
+            sensors.reset(seed=seed)
+        else:
+            sensors.reset()
+        effective_seed = int(sensors.seed)
+    else:
+        effective_seed = 0 if seed is None else int(seed)
 
     hover_omega = np.full(4, params.vehicle.omega_hover, dtype=np.float64)
     cmd_delay = DelayBuffer(delay_ticks, hover_omega)
@@ -605,8 +691,16 @@ def run_rate_sim(
 
     metadata: dict[str, Any] = {
         "scenario": scenario,
-        "seed": int(seed),
+        "seed": effective_seed,
         "git_revision": get_git_revision(),
+        "sensors": _sensor_metadata(sensors),
+        "rate_controller": {
+            "kp": [float(x) for x in kp_vals],
+            "ki": [float(x) for x in ki],
+            "kd": [float(x) for x in kd],
+            "d_cutoff_hz": d_cutoff_hz,
+        },
+        "desaturate": bool(desaturate),
         "dt": float(dt),
         "t_end": float(t_end),
         "latency_s": float(delay_s),
@@ -644,7 +738,7 @@ def run_scenario_s6(
     q_target = euler_to_quat(math.radians(step), 0.0, 0.0)
     T_cmd = frac * 4.0 * params.vehicle.t_max_per_motor
     ctrl = AttitudeRateController(params, anti_windup=anti_windup)
-    return run_attitude_sim(
+    arch = run_attitude_sim(
         params,
         q_ref_fn=lambda _t: q_target,
         t_end=t_end,
@@ -655,6 +749,14 @@ def run_scenario_s6(
         seed=seed,
         scenario=f"S6_saturated_step_{anti_windup}",
     )
+    arch.metadata["scenario_params"] = {
+        "step_deg": float(step),
+        "thrust_fraction": float(frac),
+        "T_cmd": float(T_cmd),
+        "desaturate": bool(desat),
+        "anti_windup": anti_windup,
+    }
+    return arch
 
 
 def run_scenario_s8(
@@ -672,6 +774,7 @@ def run_scenario_s8(
     p_mod = dataclasses.replace(params, vehicle=veh)
     rates = p_mod.rates
     dt = rates.dt
+    _validate_sim_args(t_end, dt)
     n_steps = round(t_end / dt)
 
     ctrl = SingleLoopPDController(
@@ -709,6 +812,8 @@ def run_scenario_s8(
         "tau_m": float(tau_m),
         "kp": float(kp),
         "kd": float(kd),
+        "step_deg": float(step_deg),
+        "latency_s": 0.0,
         "dt": float(dt),
         "t_end": float(t_end),
         "config": p_mod.to_dict(),
@@ -733,7 +838,7 @@ def run_sim(
     desaturate: bool = True,
     integrator: IntegrationMethod = "rk4",
     f_ext_fn: Callable[[float], np.ndarray] | None = None,
-    seed: int = 0,
+    seed: int | None = None,
     scenario: str = "full_6dof",
 ) -> RunArchive:
     """Full 4-layer cascaded 6-DOF closed-loop simulator (ch11_simulation.tex, lst:loop).
@@ -746,19 +851,27 @@ def run_sim(
     """
     rates = params.rates
     dt = rates.dt
-    n_steps = round(t_end / dt)
     delay_s = rates.latency_s if latency_s is None else float(latency_s)
+    _validate_sim_args(t_end, dt, delay_s)
+    n_steps = round(t_end / dt)
     delay_ticks = math.ceil(delay_s / dt) if delay_s > 0.0 else 0
 
     state = RigidBodyState.hover() if initial_state is None else initial_state
     est_mod: Estimator = PerfectEstimator() if estimator is None else estimator
-    if sensors is None and not isinstance(est_mod, PerfectEstimator):
-        sensors = SensorSuite(params, seed=seed)
+    if sensors is None:
+        effective_seed = 0 if seed is None else int(seed)
+        if not isinstance(est_mod, PerfectEstimator):
+            sensors = SensorSuite(params, seed=effective_seed)
+            sensors.reset()
+    else:
+        if seed is not None:
+            sensors.reset(seed=seed)
+        else:
+            sensors.reset()
+        effective_seed = int(sensors.seed)
     ctrl = CascadedController(params) if controller is None else controller
     motors = MotorBank(params)
 
-    if sensors is not None:
-        sensors.reset(seed=seed)
     est_mod.reset(state)
     ctrl.reset()
 
@@ -863,10 +976,12 @@ def run_sim(
 
     metadata: dict[str, Any] = {
         "scenario": scenario,
-        "seed": int(seed),
+        "seed": effective_seed,
         "git_revision": get_git_revision(),
         "integrator": integrator,
         "estimator": type(est_mod).__name__,
+        "controller": _controller_metadata(ctrl),
+        "sensors": _sensor_metadata(sensors),
         "dt": float(dt),
         "t_end": float(t_end),
         "latency_s": float(delay_s),

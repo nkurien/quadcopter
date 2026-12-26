@@ -318,6 +318,10 @@ class AttitudeRateController:
         max_hold = params.rates.max_fault_hold_s if isinstance(params, Params) else 0.005
         self.gains = gains
         self.max_fault_hold_s = max_hold
+        self.anti_windup: AntiWindupMode = anti_windup
+        self.enable_rate_integrator = bool(enable_rate_integrator)
+        self.enable_rate_d = bool(enable_rate_d)
+        self.enable_d_filter = bool(enable_d_filter)
         self.attitude_pids = [
             PID(PIDConfig(kp=gains.attitude.kp[i], anti_windup="none", max_fault_hold_s=max_hold))
             for i in range(3)

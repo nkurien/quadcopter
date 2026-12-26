@@ -70,6 +70,16 @@ class SensorSuite:
         )
         self._delay_buf: deque[SensorMeasurement] = deque()
 
+    @property
+    def gyro_bias_init(self) -> np.ndarray:
+        """Initial gyroscope bias vector (rad/s)."""
+        return self._gyro_bias_init.copy()
+
+    @property
+    def accel_bias_init(self) -> np.ndarray:
+        """Initial accelerometer bias vector (m/s^2)."""
+        return self._accel_bias_init.copy()
+
     def reset(self, seed: int | None = None) -> None:
         """Reset RNG, biases, and any pending delay buffer."""
         if seed is not None:
