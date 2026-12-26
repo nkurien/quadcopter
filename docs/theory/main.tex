@@ -1,10 +1,7 @@
 \documentclass[11pt,a4paper]{report}
 
 \usepackage[a4paper,margin=2.6cm]{geometry}
-\usepackage{fontspec}
-\setmainfont{Latin Modern Roman}
-\setsansfont{Latin Modern Sans}
-\setmonofont{Latin Modern Mono}
+\usepackage{fontspec} % uses Latin Modern OpenType (Roman/Sans/Mono) by default
 \usepackage{microtype}
 \usepackage{amsmath,amssymb,mathtools,bm,amsthm}
 \usepackage{booktabs,array,tabularx,longtable}
@@ -102,10 +99,11 @@
 \title{\Huge\bfseries Quadcopter Flight Dynamics and Control\\[6pt]
 \Large Theory, mathematics and proof-of-concept design}
 \author{}
-\date{Working draft v0.1 \\ 30 October 2026}
+\date{Working draft v0.2 \\ 26 December 2026}
 
 \begin{document}
 
+\hypersetup{pageanchor=false}
 \begin{titlepage}
 \centering
 \vspace*{3.2cm}
@@ -121,11 +119,15 @@ control theory, cascaded flight-controller architecture, tuning, and the
 design of a Python simulator that implements every equation in the document.
 \end{minipage}
 \vfill
-{\large Working draft v0.1\\[2pt] 30 October 2026\par}
+{\large Working draft v0.2\\[2pt] 26 December 2026\par}
 \vspace{1.5cm}
 \end{titlepage}
+\hypersetup{pageanchor=true}
 
+\pagenumbering{roman}
 \tableofcontents
+\clearpage
+\pagenumbering{arabic}
 
 \input{chapters/ch01_intro}
 \input{chapters/ch02_frames}

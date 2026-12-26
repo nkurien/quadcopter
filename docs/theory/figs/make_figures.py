@@ -50,7 +50,7 @@ def fig_pid_terms():
     ax[1].plot(t, o["P"], color=ORANGE, label="P term")
     ax[1].plot(t, o["I"], color=AQUA, ls="--", label="I term")
     ax[1].plot(t, o["D"], color=VIOLET, ls=":", label="D term")
-    ax[1].set_xlabel("time (s)"); ax[1].set_ylabel("command contribution")
+    ax[1].set_xlabel("time (s)"); ax[1].set_ylabel("command contribution (deg/s$^2$)")
     ax[1].set_ylim(-150, 650); ax[1].legend(loc="lower center", bbox_to_anchor=(0.5, 1.02), ncol=3, frameon=False, fontsize=7)
     ax[1].axvline(2.0, color=GRAY, lw=0.6)
     fig.tight_layout()
@@ -90,7 +90,7 @@ def fig_windup():
         ax[1].plot(t, I, color=c, ls=ls, label=lab)
     ax[0].axhline(60, color=GRAY, lw=1, ls=":")
     ax[0].set_xlabel("time (s)"); ax[0].set_ylabel("angle (deg)"); ax[0].legend(frameon=False, loc="lower right")
-    ax[1].set_xlabel("time (s)"); ax[1].set_ylabel("integral state")
+    ax[1].set_xlabel("time (s)"); ax[1].set_ylabel("integral state (deg/s$^2$)")
     fig.tight_layout(); fig.savefig("fig_windup.pdf"); plt.close(fig)
 
 
@@ -105,7 +105,7 @@ def fig_bode():
     mag = lambda L: 20 * np.log10(np.abs(L))
     ph = lambda L: np.degrees(np.unwrap(np.angle(L)))
     fig, ax = plt.subplots(2, 1, figsize=(W, 4.0), sharex=True)
-    ax[0].semilogx(w, mag(L_ideal), color=GRAY, ls="--", label="ideal $K_\\omega/(Is)$")
+    ax[0].semilogx(w, mag(L_ideal), color=GRAY, ls="--", label="ideal $K_\\omega/(Js)$")
     ax[0].semilogx(w, mag(L_real), color=BLUE, label="with motor lag and delay")
     ax[0].axhline(0, color="k", lw=0.6)
     ax[0].set_ylabel("magnitude (dB)"); ax[0].legend(frameon=False)
@@ -118,11 +118,23 @@ def fig_bode():
     wc, pm = w[i], 180 + ph(L_real)[i]
     ax[0].plot([wc], [0], "o", color=BLUE, ms=4)
     ax[1].plot([wc, wc], [-180, -180 + pm], color=ORANGE, lw=2)
-    ax[1].annotate(f"PM = {pm:.0f}$^\\circ$ at {wc:.0f} rad/s", (wc, -180 + pm / 2), xytext=(wc * 1.5, -150), fontsize=8)
+    ax[1].annotate(
+        f"PM = {pm:.0f}$^\\circ$ at {wc:.0f} rad/s",
+        (wc, -180 + pm / 2),
+        xytext=(wc * 0.14, -222),
+        fontsize=8,
+        arrowprops=dict(arrowstyle="->", color=ORANGE, lw=0.8),
+    )
     j = np.argmin(np.abs(ph(L_real) + 180))
     wpc = w[j]; gm = -mag(L_real)[j]
     ax[0].plot([wpc, wpc], [0, -gm], color=ORANGE, lw=2)
-    ax[0].annotate(f"GM = {gm:.0f} dB at {wpc:.0f} rad/s", (wpc, -gm / 2), xytext=(wpc * 1.15, 10), fontsize=8)
+    ax[0].annotate(
+        f"GM = {gm:.0f} dB at {wpc:.0f} rad/s",
+        (wpc, -gm / 2),
+        xytext=(wpc * 0.12, -32),
+        fontsize=8,
+        arrowprops=dict(arrowstyle="->", color=ORANGE, lw=0.8),
+    )
     ax[1].set_ylim(-250, -60)
     fig.tight_layout(); fig.savefig("fig_bode.pdf"); plt.close(fig)
     print("bode: wc", wc, "PM", pm, "wpc", wpc, "GM", gm)
@@ -223,8 +235,8 @@ def fig_integrators():
     fig, ax = plt.subplots(figsize=(W * 0.62, 2.7))
     for (k, v), c, mk in zip(errs.items(), [ORANGE, VIOLET, BLUE], ["o", "s", "^"]):
         ax.loglog(hs, v, marker=mk, ms=3.5, color=c, label=k)
-    ax.loglog(hs, 0.3 * hs, color=GRAY, ls=":", lw=1); ax.text(0.003, 0.0016, "slope 1", color=GRAY, fontsize=7)
-    ax.loglog(hs, 0.4 * hs ** 4 * 4, color=GRAY, ls=":", lw=1); ax.text(0.02, 1e-9, "slope 4", color=GRAY, fontsize=7)
+    ax.loglog(hs, 0.3 * hs, color=GRAY, ls=":", lw=1); ax.text(0.0023, 0.00028, "slope 1", color=GRAY, fontsize=7)
+    ax.loglog(hs, 0.4 * hs ** 4 * 4, color=GRAY, ls=":", lw=1); ax.text(0.025, 1.5e-9, "slope 4", color=GRAY, fontsize=7)
     ax.set_xlabel("step size $h$ (s)"); ax.set_ylabel("global error at $t=10$ s")
     ax.legend(frameon=False, fontsize=7)
     fig.tight_layout(); fig.savefig("fig_integrators.pdf"); plt.close(fig)
