@@ -19,7 +19,7 @@ The previous chapters define the mathematics. This chapter defines how the PoC t
 \texttt{motor.py} & $(\vect\omega_{\mathrm{cmd}},\vect\omega)\to\vect\omega^+$ & lag, saturation, thrust map (\ref{ch:actuators}) \\
 \texttt{mixer.py} & $(T,\vect\tau)\to\vect\omega_{\mathrm{cmd}}$ & inverse mixer, desaturation (\ref{ch:allocation}) \\
 \texttt{sensors.py} & true state $\to$ $(\vect\omega_m,\vect f_m,\ldots)$ & noise, bias, latency (\ref{ch:estimation}) \\
-\texttt{estimator.py} & sensors $\to\hat{\vect x}$ & \texttt{Perfect}, \texttt{Mahony}, Kalman (\ref{ch:estimation}) \\
+\texttt{estimator.py} & sensors $\to\hat{\vect x}$ & \texttt{Perfect}, \texttt{Complementary}, \texttt{Mahony}, \texttt{ComplementaryKF} (\ref{ch:estimation}) \\
 \texttt{controllers.py} & $(\hat{\vect x},\text{refs})\to(T,\vect\tau)$ & PID class, rate, attitude, position (\ref{ch:control}, \ref{ch:cascade}) \\
 \texttt{sim.py} & everything $\to$ log & scheduler, integration, logging \\
 \texttt{analysis.py} & linear model, gains $\to$ margins & Bode, step predictions (\ref{ch:control}, \ref{ch:tuning}) \\
@@ -69,7 +69,7 @@ R(z)=1+z+\frac{z^2}{2}+\frac{z^3}{6}+\frac{z^4}{24},
 \end{equation}
 which matches the Taylor series of $e^z$ up to the fourth power. The local error is therefore $O(h^5)$ and the global error $O(h^4)$.
 
-\Cref{fig:integrators} confirms the orders on a harmonic oscillator, a stand-in for an oscillatory attitude mode: the observed slopes are $1.1$ (explicit Euler), $1.04$ (semi-implicit Euler) and $4.0$ (RK4). At $h=\SI{0.5}{ms}$ and the quadcopter's fastest mode (the motor, $\lambda=-50$) RK4's local error is about $|z|^5/120\approx10^{-10}$ per step ($z=\lambda h=-0.025$): numerical error is far below sensor noise, so it need not be considered further.
+\Cref{fig:integrators} confirms the orders on a harmonic oscillator, a stand-in for an oscillatory attitude mode: the observed slopes are $1.1$ (explicit Euler), $1.04$ (semi-implicit Euler) and $4.0$ (RK4). In the PoC, the motor lag (\cref{eq:motorlag}) is stepped \emph{exactly} by the closed-form exponential update in \texttt{motor.py} (\cref{ch:actuators}) while the 13 rigid-body states use RK4 at $h=\SI{0.5}{ms}$. Even for a mode as fast as the motor ($\lambda=-1/\tau_m=-50\,\mathrm{s^{-1}}$, $z=\lambda h=-0.025$), RK4's local truncation error would be only $|z|^5/120\approx10^{-10}$ per step, so numerical integration error is far below sensor noise and need not be considered further.
 
 \begin{figure}[ht]
 \centering
@@ -82,33 +82,40 @@ which matches the Taylor series of $e^z$ up to the fourth power. The local error
 
 \subsection{Delays and noise}
 
-Latency is implemented as a ring buffer of depth $\lceil T_d/\Delta t\rceil$ between the sensors and the estimator, and between the mixer and the motors. Sensor noise is drawn from a seeded generator with standard deviation $\sigma_d=\sigma_c/\sqrt{\Delta t}$ (\cref{eq:noisedisc}) and the bias random walk of \cref{eq:gyro}. Seeding the generator makes every run reproducible, which is essential when comparing tunings.
+End-to-end loop latency $T_\ell$ is implemented as a ring buffer of depth $\lceil T_\ell/\Delta t\rceil$ between the mixer and the motors, stepped at the base physics tick $\Delta t=\SI{0.5}{ms}$ (\texttt{sensors.py} also provides an optional sensor-side delay buffer at the \SI{1}{ms} IMU tick, disabled by default so latency is not double-counted). Sensor noise is drawn from a seeded generator with standard deviation $\sigma_d=\sigma_c/\sqrt{\Delta t_{\mathrm{imu}}}$ (\cref{eq:noisedisc}) and the bias random walk of \cref{eq:gyro}. Seeding the generator makes every run reproducible, which is essential when comparing tunings.
 
 \section{Main loop}
 
 \begin{lstlisting}[caption={Skeleton of the simulation loop (language: Python).},label={lst:loop}]
 def run(params, scenario, t_end):
-    dt = params.dt                        # 0.5 ms base tick
-    x = initial_state(scenario)           # p, v, q, omega, rotor speeds
-    ctrl, est, sens = make_modules(params)
-    T_cmd, tau_cmd, w_cmd = hover_thrust(params), zeros(3), None
-    for k in range(int(t_end / dt)):
+    dt = params.rates.dt                  # 0.5 ms base tick
+    x = initial_state(scenario)           # p, v, q, omega (rigid body)
+    motors, ctrl, est, sens = make_modules(params)
+    cmd_delay = DelayBuffer(ceil(params.rates.latency_s / dt), hover_omega)
+    T_act, tau_act = motors.wrench()
+    log = []
+    for k in range(round(t_end / dt) + 1):
         t = k * dt
-        if k % params.n_imu == 0:                       # 1 kHz
-            meas = sens.sample(x, t)                    # noise, bias, latency
-            xhat = est.update(meas, params.dt_imu)
-            T_cmd, tau_cmd = ctrl.rate_and_attitude(xhat, t)
-            w_cmd = mixer(T_cmd, tau_cmd, params)       # with desaturation
-            ctrl.notify_saturation(w_cmd.saturated)     # anti-windup
-        if k % params.n_pos == 0:                       # 100 Hz
-            ctrl.position_loops(xhat, scenario.ref(t))
-        x = rk4_step(x, w_cmd.omega, dt, params)        # motors + body
-        x.q /= norm(x.q)                                # renormalise
-        log.append(t, x, xhat, T_cmd, tau_cmd, w_cmd)
+        if k % params.rates.imu_ticks == 0:             # 1 kHz
+            meas = sens.sample(x, T_act, tau_act, dt_imu,
+                               include_pos=(k % params.rates.position_ticks == 0))
+            xhat = est.update(meas, dt_imu)
+            if k % params.rates.position_ticks == 0:    # 100 Hz (outermost first)
+                ctrl.update_position(xhat, scenario.ref(t), dt_pos)
+            if k % params.rates.attitude_ticks == 0:    # 500 Hz
+                ctrl.update_attitude(xhat, dt_att)
+            tau_cmd = ctrl.update_rate(xhat, dt_imu)    # 1 kHz
+            mix_out = mix(ctrl.t_cmd, tau_cmd, params)  # with desaturation
+            ctrl.notify_saturation(mix_out.saturated, tau_applied=mix_out.tau_achieved)
+        log.append((t, x, xhat, ctrl.t_cmd, tau_cmd, mix_out))
+        if k < round(t_end / dt):
+            w_del = cmd_delay.push_pop(mix_out.omega_cmd)
+            T_act, tau_act = motors.step(w_del, dt)     # exact exponential motor lag
+            x = step_rigid_body(x, T_act, tau_act, dt, params)  # RK4 + q renormalise
     return log
 \end{lstlisting}
 
-The loop also shows the structure of the later port: \texttt{ctrl}, \texttt{mixer} and \texttt{est} are the pieces that move to C++ or Rust; \texttt{rk4\_step} and \texttt{sens} stay in the simulator and become hardware in the real vehicle.
+The loop also shows the structure of the later port: \texttt{ctrl}, \texttt{mix} and \texttt{est} are the pieces that move to C++ or Rust; \texttt{step\_rigid\_body}, \texttt{motors} and \texttt{sens} stay in the simulator and become hardware in the real vehicle.
 
 \section{Verification suite}
 
@@ -125,9 +132,9 @@ Each module is checked against an \emph{analytic} result, so that a failing test
 Free fall (zero thrust) & $z(t)=z_0-\tfrac12gt^2$ & $10^{-9}$ m \\
 Hover ($T=mg$, $\vect\tau=\vect 0$) & state constant over 10 s & $10^{-9}$ \\
 Torque-free tumbling & $E_r$ and $\lVert\inertia\vect\omega\rVert$ constant (\cref{sec:conserved}); $\lVert\vect q\rVert=1$ & $10^{-9}$ relative \\
-Constant torque, small angle & $\omega=\tau t/J$, $\theta=\tau t^2/(2J)$ & $10^{-4}$ relative \\
-Motor step response & $\omega(\tau_m)=0.632\,\omega_{\mathrm{cmd}}$ (\cref{eq:motorlag}) & $10^{-3}$ \\
-Mixer round trip & $\vect M\,\mathrm{mix}(T,\vect\tau)=(T,\vect\tau)$ for feasible commands & machine precision \\
+Constant torque (single principal axis) & $\omega=\tau t/J$, $\theta=\tau t^2/(2J)$ & $10^{-4}$ relative \\
+Motor step response (from rest) & $\omega(\tau_m)=(1-e^{-1})\,\omega_{\mathrm{cmd}}\approx 0.6321\,\omega_{\mathrm{cmd}}$ (\cref{eq:motorlag}) & $10^{-3}$ \\
+Mixer round trip & mapping $\vect\omega_{\mathrm{cmd}}=\mathrm{mix}(T,\vect\tau)$ via $T_i=k_T\omega_{i,\mathrm{cmd}}^2$ gives $\vect M\vect T=(T,\vect\tau)$ & machine precision \\
 Attitude conversions & $\vect R(\vect q(\vect R))=\vect R$; Euler $\leftrightarrow\vect q\leftrightarrow\vect R$ round trips & $10^{-12}$ \\
 Linearisation & full simulation vs \cref{eq:lin_tf} for $<5^\circ$ steps & $2\%$ \\
 Estimator bias offset & complementary filter offset $=b\tau$ (\cref{eq:cfbias}) & $5\%$ \\

@@ -23,36 +23,46 @@ $\qmul$, $\vect q\qc$ & quaternion product, conjugate & --- \\
 \multicolumn{3}{@{}l}{\textit{Vehicle and rotors}}\\
 $m$, $g$ & mass, gravitational acceleration & kg, m/s$^2$ \\
 $\inertia=\diag(J_{xx},J_{yy},J_{zz})$ & inertia tensor & kg\,m$^2$ \\
+$c_d$ & optional linear body drag coefficient & N\,s/m \\
 $\ell$, $a=\ell/\sqrt2$ & motor distance, axis offset & m \\
 $T$, $T_i$ & total thrust, thrust of rotor $i$ & N \\
 $\vect\tau=(\tau_x,\tau_y,\tau_z)$ & body torque & N\,m \\
-$\omega_i$ & rotor $i$ angular speed & rad/s \\
+$\omega_i$, $\omega_{\min}$, $\omega_{\max}$ & rotor $i$ speed and command bounds & rad/s \\
 $k_T$, $k_Q$, $\kappa=k_Q/k_T$ & thrust, drag-torque coefficients, ratio & see text, m \\
 $d_i=\pm1$ & spin direction of rotor $i$ (+1 anticlockwise) & --- \\
-$\tau_m$ & motor time constant & s \\
+$J_r$, $\tau_m$ & rotor-plus-propeller inertia, motor time constant & kg\,m$^2$, s \\
+$V, R_m, K_e, K_t, b_f$ & DC motor voltage, resistance, back-EMF, torque constant, viscous friction & V, $\Omega$, V\,s/rad, N\,m/A, N\,m\,s/rad \\
 $\vect M$ & mixing matrix, $(T,\vect\tau)=\vect M\vect T$ & --- \\
 \midrule
 \multicolumn{3}{@{}l}{\textit{Estimation}}\\
 $\vect\omega_m$, $\vect f_m$ & gyro and accelerometer measurements & rad/s, m/s$^2$ \\
 $\vect b_g$, $\vect b_a$ & gyro and accelerometer bias & rad/s, m/s$^2$ \\
 $\sigma_c$, $\sigma_d$ & continuous noise density, discrete standard deviation & --- \\
-$\tau$, $k$, $\alpha$ & complementary filter time constant, gain, discrete coefficient & s, 1/s, --- \\
+$\sigma_b$ & bias random-walk noise density & rad/(s$^2\sqrt{\mathrm{Hz}}$) \\
+$\tau$, $k$, $\alpha_{\mathrm{cf}}$ & complementary filter time constant, gain ($1/\tau$), weight on previous state & s, 1/s, --- \\
 $k_P$, $k_I$ & Mahony filter gains & 1/s, 1/s$^2$ \\
-$\vect F,\vect H,\vect Q,\vect R_m,\vect P,\vect K$ & Kalman filter matrices (model, measurement, process noise, measurement noise, covariance, gain) & --- \\
+$\vect F,\vect B,\vect H$ & Kalman model, input, and measurement matrices & --- \\
+$\vect Q,\vect R_m,\vect P,\vect S_k,\vect K$ & Kalman process/measurement noise, state and innovation covariances, gain & --- \\
 \midrule
 \multicolumn{3}{@{}l}{\textit{Control}}\\
 $e,r,y,u$ & error, reference, output, control signal & --- \\
 $K_p,K_i,K_d$ & PID gains (parallel form) & --- \\
-$T_i,T_d$ & integral and derivative times (standard form) & s \\
+$T_i,T_d$ & integral and derivative times (standard PID form) & s \\
+$f_c$, $\omega_f=2\pi f_c$, $\alpha_d$ & D-term low-pass cutoff frequency and discrete weight on new sample & Hz, rad/s, --- \\
+$T_t$, $K_b=1/T_t$ & anti-windup tracking time and back-calculation gain & s, 1/s \\
 $G(s),C(s),L(s)$ & plant, controller, loop transfer function & --- \\
 $S(s),T(s)$ & sensitivity, complementary sensitivity & --- \\
 $\chi(s)$ & closed-loop characteristic polynomial & --- \\
 $\omega_n,\zeta$ & natural frequency, damping ratio & rad/s, --- \\
 $\omega_c,\omega_{pc}$ & gain and phase crossover frequencies & rad/s \\
-$\mathrm{PM},\mathrm{GM}$ & phase and gain margins & deg, dB \\
-$T_d$ & pure delay (do not confuse with the derivative time) & s \\
-$K_\omega,K_\phi,K_{vp},K_{pp}$ & rate, attitude, velocity, position loop gains & see \cref{tab:gains} \\
+$\mathrm{PM},\mathrm{GM}$ & phase and gain margins & deg, dB (or ratio) \\
+$T_\ell$ & end-to-end pure loop latency / delay & s \\
+$K_\omega,K_{i\omega},K_{d\omega}$ & rate-loop P, I, D gains & see \cref{tab:gains} \\
+$K_\phi,K_\psi$ & attitude loop gains (roll/pitch, yaw) & s$^{-1}$ \\
+$K_{vp},K_{vi},K_{pp}$ & velocity (P, I) and position loop gains & see \cref{tab:gains} \\
+$\theta_{\max}$ & safety tilt clamp on desired thrust vector & rad (deg in config) \\
 $\tau_c$ & closed-loop time constant of the rate loop, $J/K_\omega$ & s \\
-$\vect q_e$, $\vect\omega_{\mathrm{ref}}$ & attitude error quaternion, commanded rate & --- \\
+$\vect q_e$ & attitude error quaternion & --- \\
+$\vect\omega_{\mathrm{ref}}$ & commanded body angular rate & rad/s \\
 \bottomrule
 \end{longtable}

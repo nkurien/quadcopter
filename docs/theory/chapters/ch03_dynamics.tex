@@ -12,7 +12,7 @@ Its state is
 \vect x=\bigl(\vect p,\ \vect v,\ \vect q,\ \vect\omega\bigr),\qquad
 \vect p,\vect v\in\R^3\ (\text{world frame}),\quad \vect q\in\R^4,\quad \vect\omega\in\R^3\ (\text{body frame}),
 \end{equation}
-which has $3+3+4+3=13$ components, or 12 degrees of freedom once $\lVert\vect q\rVert=1$ is accounted for.
+which has $3+3+4+3=13$ components, representing 6 degrees of freedom (12 independent state variables) once $\lVert\vect q\rVert=1$ is accounted for.
 The inputs are the total thrust $T$ along the body $z$ axis and the body torque $\vect\tau=(\tau_x,\tau_y,\tau_z)$; \cref{ch:actuators,ch:allocation} relate them to the four motors.
 
 \section{Translational dynamics}
@@ -44,7 +44,7 @@ The angular momentum about the centre of mass is $\vect L=\inertia\vect\omega$ w
 \inertia=\sum_i m_i\bigl(\lVert\vect r_i\rVert^2\vect I-\vect r_i\vect r_i^\top\bigr)
 =\begin{bmatrix}J_{xx}&-J_{xy}&-J_{xz}\\-J_{xy}&J_{yy}&-J_{yz}\\-J_{xz}&-J_{yz}&J_{zz}\end{bmatrix}.
 \end{equation}
-For a vehicle that is symmetric about both horizontal body planes the off-diagonal products of inertia vanish and $\inertia=\diag(J_{xx},J_{yy},J_{zz})$.
+For a vehicle that is symmetric about both vertical body planes (the $xz$ and $yz$ planes) the off-diagonal products of inertia vanish and $\inertia=\diag(J_{xx},J_{yy},J_{zz})$.
 For four equal motor masses $m_m$ at $(\pm a,\pm a,0)$ plus a central body with inertia $\inertia_c$,
 \begin{equation}
 J_{xx}=J_{yy}=J^{c}_{xx}+4m_ma^2,\qquad J_{zz}=J^{c}_{zz}+8m_ma^2,

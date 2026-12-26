@@ -10,7 +10,7 @@ This chapter derives the force and torque of one rotor, the geometry of four rot
 
 A propeller of diameter $D$ spinning at $n$ revolutions per second in air of density $\rho$ produces thrust $T$ and aerodynamic drag torque $Q$.
 These can depend only on $\rho$, $n$, $D$, the dynamic viscosity $\mu$, and the axial inflow speed $V$.
-By the Buckingham $\pi$ theorem the three base dimensions (mass, length, time) leave two dimensionless groups for $T$, namely $T/(\rho n^2D^4)$ and the advance ratio $J_a=V/(nD)$ (viscosity enters through a Reynolds number that varies slowly and is absorbed into the coefficients). Hence
+By the Buckingham $\pi$ theorem, six physical variables ($T,\rho,n,D,\mu,V$) and three base dimensions (mass, length, time) leave three dimensionless groups: the thrust coefficient $C_T=T/(\rho n^2D^4)$, the advance ratio $J_a=V/(nD)$, and the Reynolds number $\mathrm{Re}=\rho nD^2/\mu$ (viscosity varies slowly across the operating regime, so the Reynolds-number dependence is absorbed into $C_T$ and $C_Q$). Hence
 \begin{equation}
 T=C_T(J_a)\,\rho\,n^2D^4,\qquad Q=C_Q(J_a)\,\rho\,n^2D^5 .
 \label{eq:CT}
@@ -161,5 +161,5 @@ At hover each rotor carries $mg/4$, so
 For the reference vehicle $\omega_h=\SI{2022}{rad/s}$, which is $67\%$ of $\omega_{\max}$: there is headroom to accelerate upwards, and torque authority is limited by $\omega_{\max}$ and by the fact that $\omega\ge0$ (\cref{sec:saturation}).
 
 \begin{pocbox}{motor model}
-\texttt{motor.py} holds four rotor speeds as state. Each simulation step advances \cref{eq:motorlag} (exactly, using $\omega\leftarrow\omega_{\mathrm{cmd}}+(\omega-\omega_{\mathrm{cmd}})e^{-\Delta t/\tau_m}$ for a constant command), converts to thrust with $T_i=k_T\omega_i^2$, and returns $(T,\vect\tau)=\vect M\vect T$. The rotor angular acceleration also produces a small reaction torque $J_r\dot\omega_i$ on the frame (\emph{rotor inertia torque}); it is included behind a flag, since it matters for yaw response.
+\texttt{motor.py} holds four rotor speeds as state. Each simulation step advances \cref{eq:motorlag} exactly using $\omega_i\leftarrow\omega_{i,\mathrm{cmd}}+(\omega_i-\omega_{i,\mathrm{cmd}})e^{-\Delta t/\tau_m}$ for a constant command (while the rigid-body states are stepped by RK4 in \texttt{dynamics.py}), converts to thrust with $T_i=k_T\omega_i^2$, and returns $(T,\vect\tau)=\vect M\vect T$. Accelerating a rotor also exerts a reaction torque $-d_i J_r\dot\omega_i\,\ez$ on the frame (total $-\sum_i d_i J_r\dot\omega_i\,\ez$ about the body $z$ axis, \emph{rotor inertia torque}); it is included behind a flag with default $J_r=0$ in \cref{tab:vehicle}, since it matters mainly for aggressive yaw manoeuvres.
 \end{pocbox}

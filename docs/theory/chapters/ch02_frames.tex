@@ -56,7 +56,7 @@ s_\psi c_\theta & s_\psi s_\theta s_\phi + c_\psi c_\phi & s_\psi s_\theta c_\ph
 \end{bmatrix}.
 \label{eq:Rfull}
 \end{equation}
-The bottom row is useful: it gives the angles directly,
+For $\cos\theta>0$ (i.e.\ $|\theta|<90^\circ$), the bottom row and first column give the angles directly,
 \begin{equation}
 \theta=-\arcsin R_{31},\qquad \phi=\atantwo(R_{32},R_{33}),\qquad \psi=\atantwo(R_{21},R_{11}).
 \label{eq:Rtoeuler}
@@ -98,7 +98,7 @@ To invert, note $\sph\,q+\cph\,r=\cth\,\dot\psi$ and $\cph\,q-\sph\,r=\dot\theta
 \end{equation}
 \end{derivation}
 
-Near hover ($\phi,\theta\approx0$) \cref{eq:euler_rates} reduces to $\dot\phi\approx p$, $\dot\theta\approx q$, $\dot\psi\approx r$, which is why single-axis analysis (as in the interactive simulation earlier) is valid for small angles.
+Near hover ($\phi,\theta\approx0$) \cref{eq:euler_rates} reduces to $\dot\phi\approx p$, $\dot\theta\approx q$, $\dot\psi\approx r$, which is why the single-axis model of \cref{ch:control} is valid for small angles.
 
 \subsection{Gimbal lock}
 
@@ -138,7 +138,7 @@ The Hamilton product is
 \vect q_1\qmul\vect q_2=\bigl(w_1w_2-\vect u_1\!\cdot\!\vect u_2,\ \ w_1\vect u_2+w_2\vect u_1+\vect u_1\times\vect u_2\bigr).
 \label{eq:qmul}
 \end{equation}
-The conjugate is $\vect q\qc=(w,-\vect u)$, the norm is $\lVert\vect q\rVert^2=w^2+\vect u\!\cdot\!\vect u$, and for a unit quaternion $\vect q^{-1}=\vect q\qc$.
+The conjugate is $\vect q\qc=(w,-\vect u)$, the squared norm is $\lVert\vect q\rVert^2=w^2+\vect u\!\cdot\!\vect u$, and for a unit quaternion $\vect q^{-1}=\vect q\qc$.
 The product is associative but not commutative.
 
 \subsection{Quaternion from axis and angle}
@@ -151,6 +151,7 @@ A rotation by angle $\alpha$ about the unit axis $\vect n$ corresponds to
 Note $\vect q$ and $-\vect q$ describe the same rotation (a ``double cover'' of $SO(3)$); controllers must handle this sign ambiguity (\cref{sec:attq}).
 
 \subsection{Rotating a vector}
+\label{sec:qrot}
 
 To rotate a vector $\vect v$, embed it as a pure quaternion $(0,\vect v)$ and compute $\vect q\qmul(0,\vect v)\qmul\vect q\qc$.
 
@@ -194,6 +195,26 @@ Combining with \cref{eq:Rtoeuler} gives the conversion to Euler angles:
 \label{eq:q2euler}
 \end{equation}
 
+The inverse conversions are also needed. Composing the three $Z$-$Y$-$X$ axis--angle quaternions $\vect q=\vect q_z(\psi)\qmul\vect q_y(\theta)\qmul\vect q_x(\phi)$ yields the Euler-to-quaternion map (with $c_{\ast/2}=\cos\frac\ast2$, $s_{\ast/2}=\sin\frac\ast2$):
+\begin{equation}
+\vect q(\phi,\theta,\psi)=\begin{bmatrix}
+c_{\psi/2}c_{\theta/2}c_{\phi/2}+s_{\psi/2}s_{\theta/2}s_{\phi/2}\\
+c_{\psi/2}c_{\theta/2}s_{\phi/2}-s_{\psi/2}s_{\theta/2}c_{\phi/2}\\
+c_{\psi/2}s_{\theta/2}c_{\phi/2}+s_{\psi/2}c_{\theta/2}s_{\phi/2}\\
+s_{\psi/2}c_{\theta/2}c_{\phi/2}-c_{\psi/2}s_{\theta/2}s_{\phi/2}
+\end{bmatrix}.
+\label{eq:euler2q}
+\end{equation}
+To recover $\vect q$ from a rotation matrix $\vect R$, note from \cref{eq:Rq} that $1+\tr\vect R=4w^2$, giving
+\begin{equation}
+w=\frac12\sqrt{1+\tr\vect R},\qquad
+x=\frac{R_{32}-R_{23}}{4w},\qquad
+y=\frac{R_{13}-R_{31}}{4w},\qquad
+z=\frac{R_{21}-R_{12}}{4w}
+\label{eq:R2q}
+\end{equation}
+when $\tr\vect R>0$. When $\tr\vect R\le0$ (rotations near $\SI{180}{\degree}$, where $w\approx0$), Shepperd's method instead branches on the largest diagonal entry $R_{ii}$ ($i\in\{1,2,3\}$), computes the corresponding component from $\tfrac12\sqrt{1+2R_{ii}-\tr\vect R}$, and obtains the other three components from the off-diagonal sums and differences of \cref{eq:Rq} so the divisor is never small; the result is normalised and canonicalised to $w\ge0$.
+
 \subsection{Quaternion kinematics}
 
 \begin{keybox}{Result: quaternion kinematics}
@@ -210,13 +231,16 @@ A rotation about a body-fixed axis is composed on the right: $\vect q(t+\dd t)=\
 $\vect q(t+\dd t)-\vect q(t)=\vect q\qmul(0,\tfrac12\vect\omega\,\dd t)$, and dividing by $\dd t$ gives \cref{eq:qdot}.
 \end{derivation}
 
-Because $\vect\omega$ is held constant over one simulation step, the increment can be applied \emph{exactly}:
+If $\vect\omega$ is held constant over one simulation step, the increment can be applied \emph{exactly}:
 \begin{equation}
 \vect q_{k+1}=\vect q_k\qmul\exp\!\bigl(\tfrac12\vect\omega\,\Delta t\bigr),\qquad
-\exp(\tfrac12\vect\omega\Delta t)=\Bigl(\cos\tfrac{\lVert\vect\omega\rVert\Delta t}{2},\ \sin\tfrac{\lVert\vect\omega\rVert\Delta t}{2}\tfrac{\vect\omega}{\lVert\vect\omega\rVert}\Bigr),
+\exp(\tfrac12\vect\omega\Delta t)=\begin{cases}
+\Bigl(\cos\tfrac{\alpha}{2},\ \dfrac{\sin(\alpha/2)}{\alpha}\,\vect\omega\Delta t\Bigr), & \alpha>0,\\[6pt]
+(1,\ \vect 0), & \alpha=0,
+\end{cases}
 \label{eq:qexp}
 \end{equation}
-which keeps $\lVert\vect q\rVert=1$ up to rounding.
+where $\alpha=\lVert\vect\omega\rVert\Delta t$ (in code, a Taylor branch $\sin(\alpha/2)/\alpha\approx\tfrac12-\alpha^2/48$ avoids $0/0$ for $\alpha<10^{-8}$), which keeps $\lVert\vect q\rVert=1$ up to rounding.
 If a general-purpose integrator is used instead, $\vect q$ must be renormalised after every step (\cref{ch:sim}).
 
 \section{Which representation, where}
@@ -229,7 +253,7 @@ If a general-purpose integrator is used instead, $\vect q$ must be renormalised 
 \textbf{Task} & \textbf{Representation} & \textbf{Reason} \\
 \midrule
 Integrating attitude in the simulator & Unit quaternion & Singularity-free, cheap, one constraint \\
-Rotating thrust and drag into the world frame & $\vect R(\vect q)$ & Direct matrix--vector product \\
+Rotating thrust into the world frame (and specific force into the body frame) & $\vect R(\vect q)$ & Direct matrix--vector product \\
 Attitude error in the controller & Quaternion error (\cref{sec:attq}) & Singularity-free, shortest-path \\
 Plots, commands near hover, human interface & Euler angles & Intuitive; safe away from $\theta=\pm\SI{90}{\degree}$ \\
 \bottomrule
@@ -237,5 +261,5 @@ Plots, commands near hover, human interface & Euler angles & Intuitive; safe awa
 \end{table}
 
 \begin{pocbox}{attitude representation}
-The simulator state holds $\vect q$ (Hamilton convention, scalar first, body-to-world). \texttt{attitude.py} provides \texttt{quat\_mul}, \texttt{quat\_exp}, \texttt{quat\_to\_R}, \texttt{R\_to\_quat}, \texttt{quat\_to\_euler} and \texttt{euler\_to\_quat}, each unit-tested against \cref{eq:Rfull,eq:Rq,eq:q2euler} on random attitudes.
+The simulator state holds $\vect q$ (Hamilton convention, scalar first, body-to-world). \texttt{attitude.py} provides \texttt{quat\_mul}, \texttt{quat\_exp}, \texttt{quat\_to\_R}, \texttt{R\_to\_quat}, \texttt{quat\_to\_euler} and \texttt{euler\_to\_quat}, each unit-tested against \cref{eq:Rfull,eq:Rq,eq:q2euler,eq:euler2q,eq:R2q} on random attitudes.
 \end{pocbox}

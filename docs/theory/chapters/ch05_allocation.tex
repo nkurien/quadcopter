@@ -51,22 +51,24 @@ For a pure roll command, \cref{eq:mixer_inv} gives $T_{1,2}=\frac T4+\frac{\tau_
 \end{equation}
 At hover $T=mg$, so for the reference vehicle $|\tau_x|\le a\,mg=\SI{0.43}{N.m}$, giving a maximum roll acceleration of $a\,mg/J_{xx}\approx\SI{145}{rad/s^2}$. Authority is highest near mid-throttle and falls to zero at zero throttle (the lower limit binds) and at full throttle (the upper limit binds). This is why a quadcopter cannot control attitude in free fall with the motors off.
 
-\subsection{Preserving torque: collective shift}
+\subsection{Preserving torque: collective shift and yaw-first scaling}
 
-Adding a common offset $c$ to all four thrusts, $T_i\to T_i+c$, changes only the collective thrust (by $4c$) and leaves $\tau_x,\tau_y,\tau_z$ unchanged: the pattern vectors $\vect m_2,\vect m_3,\vect m_4$ are orthogonal to $\vect m_1=(1,1,1,1)$, so they sum to zero. This suggests a desaturation rule that \emph{sacrifices thrust, not attitude}:
+Adding a common offset $c$ to all four thrusts, $T_i\to T_i+c$, changes only the collective thrust (by $4c$) and leaves $\tau_x,\tau_y,\tau_z$ unchanged: the pattern vectors $\vect m_2,\vect m_3,\vect m_4$ are orthogonal to $\vect m_1=(1,1,1,1)$, so they sum to zero. Let $T_{\min}=k_T\omega_{\min}^2$ (typically $0$) and $\Delta T_{\max}=T_{\max}-T_{\min}$ be the maximum achievable thrust spread across the four rotors. Note that shifting collective thrust centres the pattern within $[T_{\min},T_{\max}]$ but cannot reduce its spread $\max_iT_i-\min_iT_i$.
+
+Yaw torque comes from tiny differences in reaction torque ($\kappa\approx0.016$\,m is much smaller than $a\approx0.088$\,m), so it requires a large thrust spread per newton-metre, yet yaw is the least critical axis for stability. The PoC therefore applies a three-branch desaturation rule that \emph{sacrifices collective thrust first (when the torque spread fits), then yaw torque, and roll/pitch torque last}:
 
 \begin{enumerate}
-  \item Compute $T_i$ from \cref{eq:mixer_inv}.
-  \item If $\max_iT_i>T_{\max}$, subtract $c_{\mathrm{hi}}=\max_iT_i-T_{\max}$ from all four.
-  \item If $\min_iT_i<0$, add $c_{\mathrm{lo}}=-\min_iT_i$ to all four. (If both limits are violated the commanded torque is unachievable; scale it down by $\lambda<1$ until feasible.)
+  \item Compute raw thrusts $\vect T=\vect M^{-1}(T,\tau_x,\tau_y,\tau_z)^\top$ from \cref{eq:mixer_inv}. If all $T_i\in[T_{\min},T_{\max}]$, no desaturation is needed.
+  \item \textbf{Spread fits ($\max_iT_i-\min_iT_i\le\Delta T_{\max}$).} Shift all four thrusts by a common offset to preserve $(\tau_x,\tau_y,\tau_z)$ exactly: subtract $\max_iT_i-T_{\max}$ if the upper limit is exceeded, or add $T_{\min}-\min_iT_i$ if the lower limit is exceeded. Because the spread fits within $\Delta T_{\max}$, shifting one bound cannot violate the other.
+  \item \textbf{Spread exceeds $\Delta T_{\max}$.} Decompose $\vect T=\vect T_{\mathrm{coll}}+\vect T_{rp}+\vect T_{\mathrm{yaw}}$ from the columns of $\vect M^{-1}$.
+  \begin{itemize}
+    \item If $\operatorname{spread}(\vect T_{rp})\le\Delta T_{\max}$, scale yaw torque by the largest $\lambda_z\in[0,1]$ such that $\operatorname{spread}(\vect T_{rp}+\lambda_z\vect T_{\mathrm{yaw}})\le\Delta T_{\max}$, then shift $\vect T_{\mathrm{coll}}+\vect T_{rp}+\lambda_z\vect T_{\mathrm{yaw}}$ into $[T_{\min},T_{\max}]$.
+    \item If $\operatorname{spread}(\vect T_{rp})>\Delta T_{\max}$ (even zero yaw cannot fit), set $\lambda_z=0$, scale roll and pitch uniformly by $\lambda_{rp}=\Delta T_{\max}/\operatorname{spread}(\vect T_{rp})$, and centre the resulting thrusts in $[T_{\min},T_{\max}]$.
+  \end{itemize}
 \end{enumerate}
 
-This is the idea behind the ``airmode'' option of racing firmware: when thrust is low, rather than letting one motor hit zero and losing control authority, the controller raises the thrust of all motors so attitude control continues. The price is a (small) change in altitude, which the outer loop corrects.
-
-\subsection{Yaw is sacrificed first}
-
-Yaw torque comes from tiny differences in reaction torque ($\kappa\approx0.016$\,m is much smaller than $a\approx0.09$\,m), so it requires a large rotor-speed spread per newton-metre, yet yaw is the least critical axis for stability. If shifting cannot satisfy the limits, the allocation reduces $\tau_z$ first, then thrust, and reduces roll and pitch last.
+Step~2 is the idea behind the ``airmode'' option of racing firmware: when thrust is low, rather than letting one motor hit zero and losing control authority, the controller raises the thrust of all motors so attitude control continues. The price is a (small) change in altitude, which the outer loop corrects.
 
 \begin{pocbox}{mixer}
-\texttt{mixer.py} implements \cref{eq:mixer_inv} with the shift-then-scale desaturation above (and a flag to turn it off for studying saturation effects). The module returns the motor commands and a boolean \texttt{saturated}, which is also fed to the integrators as the anti-windup signal (\cref{sec:windup}). Test: \texttt{mix(M @ T) == T} to machine precision for any feasible $T$.
+\texttt{mixer.py} implements \cref{eq:mixer_inv} with the shift-then-scale-yaw-first desaturation above (and a flag to turn it off for studying saturation effects). The module returns the rotor-speed commands $\vect\omega_{\mathrm{cmd}}$, the saturated thrusts $\vect T$, the achieved wrench $(T_{\mathrm{ach}},\vect\tau_{\mathrm{ach}})=\vect M\vect T$, and a boolean \texttt{saturated}; the achieved torque $\vect\tau_{\mathrm{ach}}$ is fed back to the rate-loop integrators for per-axis back-calculation anti-windup (\cref{sec:windup}). Test: mapping the returned $\vect\omega_{\mathrm{cmd}}$ back via $T_i=k_T\omega_{i,\mathrm{cmd}}^2$ satisfies $\vect M\vect T=(T,\vect\tau)$ to machine precision for any feasible wrench.
 \end{pocbox}

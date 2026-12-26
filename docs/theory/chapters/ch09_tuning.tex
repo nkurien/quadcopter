@@ -9,9 +9,9 @@ This chapter derives the design formulas, applies them to the reference vehicle 
 
 \subsection{Proportional design}
 
-The rate loop \cref{eq:Lreal} with a P controller is $L(s)=\dfrac{K_\omega}{Js}\cdot\dfrac{e^{-sT_d}}{\tau_ms+1}$. Two steps determine $K_\omega$.
+The rate loop \cref{eq:Lreal} with a P controller is $L(s)=\dfrac{K_\omega}{Js}\cdot\dfrac{e^{-sT_\ell}}{\tau_ms+1}$. Two steps determine $K_\omega$.
 
-\emph{Step 1: choose the crossover from the phase margin.} Solve \cref{eq:pmdelay} for $\omega_c$ given the target PM. For $\mathrm{PM}=60^\circ$, $\tau_m=\SI{20}{ms}$ and $T_d=\SI{3}{ms}$ the condition $\arctan(\omega_c\tau_m)+\omega_cT_d=30^\circ=0.524$\,rad is solved numerically by $\omega_c\approx\SI{24.2}{rad/s}$.
+\emph{Step 1: choose the crossover from the phase margin.} Solve \cref{eq:pmdelay} for $\omega_c$ given the target PM. For $\mathrm{PM}=60^\circ$, $\tau_m=\SI{20}{ms}$ and $T_\ell=\SI{3}{ms}$ the condition $\arctan(\omega_c\tau_m)+\omega_cT_\ell=30^\circ=0.524$\,rad is solved numerically by $\omega_c\approx\SI{24.2}{rad/s}$.
 
 \emph{Step 2: choose the gain that puts the crossover there.} At $\omega_c$ the loop magnitude must be $1$:
 \begin{equation}
@@ -20,7 +20,7 @@ The rate loop \cref{eq:Lreal} with a P controller is $L(s)=\dfrac{K_\omega}{Js}\
 \boxed{K_\omega=J\,\omega_c\sqrt{1+(\omega_c\tau_m)^2}}.
 \label{eq:Kw}
 \end{equation}
-For roll and pitch ($J_{xx}=\SI{3.0e-3}{kg.m^2}$) this gives $K_\omega=0.0806\approx\SI{0.080}{N.m.s/rad}$; for yaw ($J_{zz}=\SI{5.5e-3}{kg.m^2}$), $K_{\omega z}\approx\SI{0.148}{N.m.s/rad}$. \Cref{fig:bode} verifies the margins numerically: $\mathrm{PM}=60^\circ$ at $\SI{24}{rad/s}$ and $\mathrm{GM}=22$\,dB at $\SI{126}{rad/s}$.
+For roll and pitch ($J_{xx}=\SI{3.0e-3}{kg.m^2}$) this gives $K_\omega=0.0807\approx\SI{0.080}{N.m.s/rad}$; for yaw ($J_{zz}=\SI{5.5e-3}{kg.m^2}$), $K_{\omega z}\approx\SI{0.148}{N.m.s/rad}$. \Cref{fig:bode} verifies the margins numerically: $\mathrm{PM}=60^\circ$ at $\SI{24}{rad/s}$ and $\mathrm{GM}=22$\,dB at $\SI{126}{rad/s}$.
 
 \subsection{Adding integral action}
 
@@ -33,7 +33,7 @@ Take a PD controller $C(s)=K_\omega(1+T_ds)$ and choose the derivative time equa
 L(s)=\frac{K_\omega(\tau_ms+1)}{Js}\cdot\frac{e^{-sT_\ell}}{\tau_ms+1}=\frac{K_\omega}{Js}\,e^{-sT_\ell},\qquad \mathrm{PM}=90^\circ-\omega_cT_\ell\frac{180^\circ}{\pi},
 \end{equation}
 where $T_\ell$ is the remaining pure delay. With $T_\ell=\SI{3}{ms}$ a $60^\circ$ margin allows $\omega_c\approx\SI{175}{rad/s}$, about seven times the proportional-only design. \emph{This is why racing-quadcopter firmware relies on the D term of the rate loop}: it acts as lead compensation that cancels the motor lag.
-Two caveats limit this in practice. The cancellation requires an accurate $\tau_m$; and the derivative must be filtered, \cref{eq:dfilter}, whose own lag $\arctan(\omega/\omega_f)$ re-enters the phase budget while the noise amplification $K_\omega T_d\,\omega$ grows with bandwidth. The PoC therefore starts with the PI design above and treats D as a second step (\cref{ch:validation}, milestone M4).
+Two caveats limit this in practice. The cancellation requires an accurate $\tau_m$; and the derivative must be filtered, \cref{eq:dfilter}, whose own lag $\arctan(\omega/\omega_f)$ (with $\omega_f=2\pi f_c$) re-enters the phase budget while the noise amplification $K_\omega T_d\,\omega$ grows with bandwidth. The PoC therefore starts with the PI design above and treats D as a second step (\cref{ch:validation}, milestone M4).
 
 \section{A stability bound for a PD loop with motor lag}
 
@@ -46,11 +46,11 @@ Applying the cubic Routh--Hurwitz test of \cref{sec:stability} with $a_3=J\tau_m
 \boxed{K_p<\frac{K_d}{\tau_m}} .
 \label{eq:KpKd}
 \end{equation}
-The stiffness is bounded by the damping divided by the motor lag. Numerically for $K_d=0.02$ and $\tau_m=\SI{20}{ms}$ the bound is $K_p<1.0$: at $K_p=0.99$ the least damped pole has real part $-0.03$ (barely stable), and at $K_p=1.05$ it is $+0.15$ (unstable). Without D ($K_d=0$) the bound forces $K_p<0$: P-only control of a double integrator with any lag is always unstable. This explains why every working attitude controller has a rate (D) term: it is \emph{necessary}, not merely helpful.
+The stiffness is bounded by the damping divided by the motor lag. Numerically for $J=J_{xx}=\SI{3.0e-3}{kg.m^2}$, $K_d=0.02$ and $\tau_m=\SI{20}{ms}$ the bound is $K_p<1.0$: at $K_p=0.99$ the least damped pole has real part $-0.03$ (barely stable), and at $K_p=1.05$ it is $+0.15$ (unstable). Without D ($K_d=0$) the bound forces $K_p<0$: P-only control of a double integrator with any lag is always unstable. This explains why every working attitude controller has a rate (D) term: it is \emph{necessary}, not merely helpful.
 
 \section{Ziegler--Nichols as a starting point}
 
-The Ziegler--Nichols closed-loop method increases a pure-P gain until the output oscillates steadily. The gain at that point is the \emph{ultimate gain} $K_u$ and the oscillation period is $T_u$. In terms of margins, $K_u=\mathrm{GM}\cdot K$ and $T_u=2\pi/\omega_{pc}$. For the rate loop of \cref{fig:bode}, $K_u=10^{22/20}\times0.080\approx1.0\ \mathrm{N\,m\,s/rad}$ and $T_u=2\pi/126=\SI{50}{ms}$.
+The Ziegler--Nichols closed-loop method increases a pure-P gain until the output oscillates steadily. The gain at that point is the \emph{ultimate gain} $K_u$ and the oscillation period is $T_u$. In terms of margins, $K_u=\mathrm{GM}_{\mathrm{lin}}\cdot K$ (where $\mathrm{GM}_{\mathrm{lin}}=10^{\mathrm{GM}_{\mathrm{dB}}/20}$ is the gain margin as a linear ratio) and $T_u=2\pi/\omega_{pc}$. For the rate loop of \cref{fig:bode}, $\mathrm{GM}_{\mathrm{dB}}=\SI{22}{dB}$ gives $K_u=10^{22/20}\times0.080\approx1.0\ \mathrm{N\,m\,s/rad}$ and $T_u=2\pi/126=\SI{50}{ms}$.
 Classic rules then give:
 \begin{center}
 \begin{tabular}{@{}lccc@{}}
@@ -63,7 +63,7 @@ Classic PID (quarter-amplitude decay) & $0.60\,K_u$ & $T_u/2$ & $T_u/8$ \\
 \bottomrule
 \end{tabular}
 \end{center}
-The classic rule gives $K_p\approx0.6$, about seven times the margin-based $K_\omega=0.08$: a loop with roughly $50\%$ overshoot per cycle and little margin, which is unacceptable for a flight controller. Use the ``no overshoot'' row or, better, the margin-based design above. Ziegler--Nichols is a useful way to \emph{find} $K_u$ and $T_u$ on real hardware (on a tethered rig, incrementing the P gain until a sustained oscillation appears), but not a final tuning.
+The classic rule gives $K_p\approx0.6$, about seven times the margin-based $K_\omega=0.08$: a lightly damped loop (quarter-amplitude decay between successive peaks, $\zeta\approx0.22$, roughly $50\%$ first-peak overshoot) with little margin, which is unacceptable for a flight controller. Use the ``no overshoot'' row or, better, the margin-based design above. Ziegler--Nichols is a useful way to \emph{find} $K_u$ and $T_u$ on real hardware (on a tethered rig, incrementing the P gain until a sustained oscillation appears), but not a final tuning.
 
 \section{Reference gains for the PoC}
 
@@ -80,6 +80,7 @@ Applying the rate-loop formulas and the cascade rule \cref{eq:cascade_rule} to t
 Rate, roll/pitch & $K_\omega$ & \SI{0.080}{N.m.s/rad} & \cref{eq:Kw}, PM $60^\circ$ \\
  & $K_{i\omega}$ & \SI{0.20}{N.m/rad} & $T_i=10/\omega_c$ \\
 Rate, yaw & $K_{\omega z}$ & \SI{0.148}{N.m.s/rad} & \cref{eq:Kw} with $J_{zz}$ \\
+ & $K_{i\omega,z}$ & \SI{0}{N.m/rad} & disabled by default \\
 Attitude, roll/pitch & $K_\phi$ & $8\ \mathrm{s^{-1}}$ & \cref{eq:cascade_rule}: $K_\phi\tau_c=0.30$ \\
 Attitude, yaw & $K_\psi$ & $3\ \mathrm{s^{-1}}$ & lower yaw authority \\
 Velocity, horizontal & $K_{vp}$ ($K_{vi}$) & $2\ \mathrm{s^{-1}}$ ($0.5\ \mathrm{s^{-2}}$) & $\le K_\phi/4$ \\
@@ -100,7 +101,7 @@ The inner loop time constant is $\tau_c=J_{xx}/K_\omega=\SI{37.5}{ms}$. The atti
   \item \textbf{Rate loop:} raise $K_\omega$ until the rate step response is fast without ringing; check phase and gain margins; add $K_{i\omega}$; later add D with a filter.
   \item \textbf{Attitude loop:} raise $K_\phi$ to meet \cref{eq:cascade_rule}; verify the step response against the predicted $\zeta$.
   \item \textbf{Velocity then position:} same rule one level up. Enable integrators last and verify disturbance rejection with a constant gust.
-  \item Switch to noisy sensors and estimators; adjust filter cutoffs; verify margins again with the estimator's delay included in $T_d$.
+  \item Switch to noisy sensors and estimators; adjust filter cutoffs; verify margins again with the estimator's delay included in $T_\ell$.
 \end{enumerate}
 
 \begin{table}[ht]

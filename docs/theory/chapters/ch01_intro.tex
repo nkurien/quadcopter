@@ -26,7 +26,7 @@ The PoC has five goals.
 \midrule
 Rigid body, 6 DOF, symmetric X frame & Structural flexibility, frame vibration modes \\
 Quadratic thrust and drag-torque model & Blade flapping, translational lift, ground effect, propeller wash interaction \\
-First-order motor and ESC lag, saturation & Battery sag and ESC commutation detail (parameterised by one lag constant) \\
+First-order motor and ESC lag (parameterised by one lag constant), saturation & Battery sag and ESC commutation detail \\
 Gyro/accelerometer noise, bias random walk & Magnetometer, GPS, optical flow, barometer detail \\
 Linear body drag (optional) & Wind turbulence models (constant gusts only) \\
 Constant-rate sampling with fixed latency & Jitter, dropped samples, bus protocols \\
@@ -80,6 +80,7 @@ Drag-torque coefficient & $k_Q$ & \SI{4.8e-9}{N.m.s^2/rad^2} & $Q=k_Q\omega^2$ \
 Torque-to-thrust ratio & $\kappa=k_Q/k_T$ & \SI{0.016}{m} & \\
 Motor time constant & $\tau_m$ & \SI{0.020}{s} & first-order lag \\
 Maximum motor speed & $\omega_{\max}$ & \SI{3000}{rad/s} & \\
+Rotor inertia & $J_r$ & \SI{0}{kg.m^2} & optional (default $0$) \\
 \midrule
 \multicolumn{4}{@{}l}{\textit{Derived quantities}} \\
 Hover thrust per motor & $mg/4$ & \SI{1.226}{N} & \\

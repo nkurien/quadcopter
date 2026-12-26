@@ -2,7 +2,7 @@
 \label{ch:control}
 
 This chapter is the mathematical core of the document: it derives the PID law, the tools used to analyse it (the Laplace transform, transfer functions, stability criteria, frequency response), and the practical features of a discrete-time implementation (filtering, anti-windup, latency).
-Everything is first developed for a single axis, using the plant that the interactive simulation earlier in the conversation used, then applied in \cref{ch:cascade,ch:tuning} to the quadcopter.
+Everything is first developed for a single axis, using a simple rotational plant, then applied in \cref{ch:cascade,ch:tuning} to the quadcopter.
 
 \section{The PID law}
 
@@ -29,7 +29,7 @@ Operation & Laplace transform (zero initial conditions) \\
 Linearity & $af_1+bf_2\ \to\ aF_1+bF_2$ \\
 Derivative & $\dot f\ \to\ sF(s)$ \\
 Integral & $\int_0^tf\,\dd\xi\ \to\ F(s)/s$ \\
-Delay & $f(t-T_d)\ \to\ e^{-sT_d}F(s)$ \\
+Delay & $f(t-T_\ell)\ \to\ e^{-sT_\ell}F(s)$ \\
 Final-value theorem & $\lim_{t\to\infty}f(t)=\lim_{s\to0}sF(s)$ (if the limit exists) \\
 Step $u_s(t)$ of height $A$ & $A/s$ \\
 \bottomrule
@@ -43,14 +43,14 @@ For a linear time-invariant system with input $U(s)$ and output $Y(s)$, the \emp
 
 \section{The single-axis model}
 
-The roll axis in the linearised model \cref{eq:lin_rot} is a rotational double integrator driven by torque. Add a small aerodynamic damping coefficient $b$ (per unit inertia) and a constant disturbance torque $d$:
+A single rotational axis (pitch $\theta$, or identically roll $\phi$) in the linearised model \cref{eq:lin_rot} is a rotational double integrator driven by torque. Add a small aerodynamic damping coefficient $b$ (per unit inertia) and a constant disturbance torque $d$:
 \begin{equation}
 J\ddot\theta=u-b\,J\dot\theta+d
 \quad\Longrightarrow\quad
 \Theta(s)=\frac{1}{J\,s(s+b)}\bigl(U(s)+D(s)\bigr)=:G(s)\bigl(U+D\bigr).
 \label{eq:plant}
 \end{equation}
-The simulation shown earlier used $J=1$ (so gains are in units of $\mathrm{rad\,s^{-2}}$ per rad), $b=0.5\,\mathrm{s^{-1}}$ and $D(s)=-25/s\,(\text{deg/s}^2)$ from $t=\SI{2}{s}$.
+The single-axis benchmark in \cref{fig:pid_terms} uses $J=1$ (so $u$ and $d$ are angular accelerations, with $K_p$ in $\mathrm{s^{-2}}$, $K_i$ in $\mathrm{s^{-3}}$, and $K_d$ in $\mathrm{s^{-1}}$), $b=\SI{0.5}{s^{-1}}$, and a step disturbance $d(t)=\SI{-25}{\degree/s^2}$ applied from $t=\SI{2}{s}$, i.e.\ $D(s)=-25\,e^{-2s}/s$ in degree units ($\SI{-0.436}{rad/s^2}$ in SI).
 
 \subsection{Derivative on measurement}
 
@@ -83,7 +83,7 @@ For a constant disturbance $D(s)=D_0/s$, apply the final-value theorem to \cref{
   \item If $K_i\ne0$, $\chi(0)=K_i\ne0$, so $\theta_{ss}=0$: the disturbance is rejected completely.
   \item If $K_i=0$, $\chi(s)\approx K_ps$ near zero, so $\theta_{ss}=D_0/K_p$: a permanent offset, inversely proportional to the P gain.
 \end{itemize}
-This is the P-only curve in \cref{fig:pid_terms}: after the disturbance at $t=\SI{2}{s}$ it settles at an offset of magnitude $|D_0|/K_p=25/60\approx\SI{0.42}{\degree}$, while the PID curve returns to the setpoint because the I term (right panel) slowly winds up until it cancels $D_0$ exactly.
+This is visible in \cref{fig:pid_terms}: after the disturbance at $t=\SI{2}{s}$ the P+D curve settles at an offset of magnitude $|D_0|/K_p=25/60\approx\SI{0.42}{\degree}$ (the P-only curve, with $\zeta\approx0.03$, oscillates about the same offset and is still ringing at $t=\SI{4}{s}$), while the PID curve returns to the setpoint because the I term (right panel) slowly winds up until it cancels $D_0$ exactly.
 
 \begin{figure}[ht]
 \centering
@@ -153,36 +153,36 @@ For our \cref{eq:closedloop}, $a_3=1,a_2=b+K_d,a_1=K_p,a_0=K_i$ so
 
 \subsection{Loop transfer function}
 
-Breaking the feedback loop at the plant input gives the loop transfer function $L(s)=C(s)G(s)$, so the closed-loop transfer functions are the \emph{complementary sensitivity} $T(s)=L/(1+L)$ (reference to output) and the \emph{sensitivity} $S(s)=1/(1+L)$ (disturbance to output), with $S+T=1$. Evaluating $L(j\omega)$ for $\omega>0$ gives the Bode plot (magnitude in dB and phase in degrees against $\log\omega$).
+Breaking a unity-feedback loop at the plant input gives the loop transfer function $L(s)=C(s)G(s)$, with \emph{complementary sensitivity} $T(s)=L/(1+L)$ (reference to output for standard error feedback) and \emph{sensitivity} $S(s)=1/(1+L)$ (output disturbance to output), satisfying $S+T=1$. (With derivative on measurement, \cref{eq:pid_dom}, the loop transfer function $L$ and characteristic denominator $1+L$ are unchanged, while the reference-to-output numerator drops the $K_ds$ zero and therefore differs from $L/(1+L)$.) Evaluating $L(j\omega)$ for $\omega>0$ gives the Bode plot (magnitude in dB and phase in degrees against $\log\omega$).
 
 \subsection{Margins}
 
 The Nyquist criterion says that, when $L$ has no right-half-plane poles, the closed loop is stable iff the curve $L(j\omega)$ does not encircle $-1$. Two numbers measure how close it comes:
 \begin{itemize}
   \item \textbf{Phase margin} $\mathrm{PM}=180^\circ+\angle L(j\omega_c)$, where $\omega_c$ is the gain crossover $|L(j\omega_c)|=1$ (0\,dB).
-  \item \textbf{Gain margin} $\mathrm{GM}=1/|L(j\omega_{pc})|$, where $\omega_{pc}$ is the phase crossover $\angle L(j\omega_{pc})=-180^\circ$.
+  \item \textbf{Gain margin} $\mathrm{GM}=1/|L(j\omega_{pc})|$ (often expressed in decibels as $20\log_{10}\mathrm{GM}$), where $\omega_{pc}$ is the phase crossover $\angle L(j\omega_{pc})=-180^\circ$.
 \end{itemize}
 A phase margin of about $60^\circ$ corresponds to a well-damped loop; for the standard second-order loop $\mathrm{PM}\approx100^\circ\zeta$ for $\zeta\lesssim0.6$.
 Typical targets are $\mathrm{PM}\ge45$--$60^\circ$ and $\mathrm{GM}\ge6$--\SI{10}{dB}. Larger margins tolerate model error (a heavier battery, a worn propeller) without instability.
 
 \subsection{Effect of lag and delay}
 
-Real loops are not ideal. If the loop contains a motor lag $1/(\tau_ms+1)$ and a pure delay $e^{-sT_d}$ (sampling, filtering, ESC update),
+Real loops are not ideal. If the loop contains a motor lag $1/(\tau_ms+1)$ and a pure delay $e^{-sT_\ell}$ (sampling, filtering, ESC update),
 \begin{equation}
-L(s)=\frac{K_\omega}{Js}\cdot\frac{1}{\tau_ms+1}\cdot e^{-sT_d}.
+L(s)=\frac{K_\omega}{Js}\cdot\frac{1}{\tau_ms+1}\cdot e^{-sT_\ell}.
 \label{eq:Lreal}
 \end{equation}
-Both elements leave the magnitude near unity at low frequency but subtract phase: the lag removes $\arctan(\omega\tau_m)$ and the delay $\omega T_d$ radians. At the crossover $\omega_c$,
+Both elements leave the magnitude near unity at low frequency but subtract phase: the lag removes $\arctan(\omega\tau_m)$ and the delay $\omega T_\ell$ radians. At the crossover $\omega_c$,
 \begin{equation}
-\boxed{\mathrm{PM}(\omega_c)=90^\circ-\arctan(\omega_c\tau_m)-\omega_cT_d\cdot\frac{180^\circ}{\pi}}.
+\boxed{\mathrm{PM}(\omega_c)=90^\circ-\bigl(\arctan(\omega_c\tau_m)+\omega_cT_\ell\bigr)\frac{180^\circ}{\pi}}.
 \label{eq:pmdelay}
 \end{equation}
-This single equation is the reason that high crossover frequency is expensive. For the reference vehicle ($\tau_m=\SI{20}{ms}$, $T_d=\SI{3}{ms}$) a crossover of $\omega_c=\SI{24}{rad/s}$ gives $\mathrm{PM}\approx60^\circ$, and at $\SI{40}{rad/s}$ it falls to $44^\circ$ (\cref{fig:bode}). Reducing latency and motor lag is the only way to raise the usable bandwidth.
+This single equation is the reason that high crossover frequency is expensive. For the reference vehicle ($\tau_m=\SI{20}{ms}$, $T_\ell=\SI{3}{ms}$) a crossover of $\omega_c=\SI{24}{rad/s}$ gives $\mathrm{PM}\approx60^\circ$, and at $\SI{40}{rad/s}$ it falls to $44^\circ$ (\cref{fig:bode}). Reducing latency and motor lag is the only way to raise the usable bandwidth.
 
 \begin{figure}[ht]
 \centering
 \includegraphics[width=0.85\textwidth]{figs/fig_bode.pdf}
-\caption{Bode plot of the rate loop $L(s)=K_\omega/(Js)\cdot e^{-sT_d}/(\tau_ms+1)$ for the reference vehicle with $K_\omega=0.080$\,N\,m\,s/rad. The ideal integrator (dashed) has $-90^\circ$ phase and infinite gain margin; motor lag and delay (solid) give a finite phase margin of $60^\circ$ at $\SI{24}{rad/s}$ and a gain margin of $22$\,dB.}
+\caption{Bode plot of the rate loop $L(s)=K_\omega/(Js)\cdot e^{-sT_\ell}/(\tau_ms+1)$ for the reference vehicle with $K_\omega=0.080$\,N\,m\,s/rad. The ideal integrator (dashed) has $-90^\circ$ phase and infinite gain margin; motor lag and delay (solid) give a finite phase margin of $60^\circ$ at $\SI{24}{rad/s}$ and a gain margin of $22$\,dB.}
 \label{fig:bode}
 \end{figure}
 
@@ -201,16 +201,16 @@ u_k=K_pe_k+I_k+D_k .
 \label{eq:pid_disc}
 \end{equation}
 (Trapezoidal integration, $I_k=I_{k-1}+K_i\Delta t\,\tfrac{e_k+e_{k-1}}2$, is slightly more accurate; for the loop rates used here the difference is negligible.)
-Sampling with a zero-order hold adds an effective delay of $\Delta t/2$: the hold has transfer function $(1-e^{-s\Delta t})/(s\Delta t)\approx e^{-s\Delta t/2}$, which contributes to $T_d$ in \cref{eq:pmdelay}.
+Sampling with a zero-order hold adds an effective delay of $\Delta t/2$: the hold has transfer function $(1-e^{-s\Delta t})/(s\Delta t)\approx e^{-s\Delta t/2}$, which contributes to $T_\ell$ in \cref{eq:pmdelay}.
 
 \subsection{Noise and the D-term filter}
 
-Differentiation amplifies high-frequency noise: the term $K_ds$ has gain $K_d\omega$, which rises without bound. A gyro noise of standard deviation $\sigma_n$ per sample at rate $f_s$ yields derivative noise $\approx K_d\sigma_n\sqrt2\,f_s$, which is huge at kilohertz rates and saturates or overheats motors. The remedy is to low-pass the derivative with a first-order filter of cutoff $f_c$:
+Differentiation amplifies high-frequency noise: the term $K_ds$ has gain $K_d\omega$, which rises without bound. A gyro noise of standard deviation $\sigma_n$ per sample at rate $f_s$ yields derivative noise $\approx K_d\sigma_n\sqrt2\,f_s$, which is huge at kilohertz rates and saturates or overheats motors. The remedy is to low-pass the derivative with a first-order filter of cutoff $f_c$ ($\omega_f=2\pi f_c$):
 \begin{equation}
-\tilde D_k=\tilde D_{k-1}+\alpha\,(D_k-\tilde D_{k-1}),\qquad \alpha=\frac{\Delta t}{\Delta t+1/(2\pi f_c)} .
+\tilde D_k=\tilde D_{k-1}+\alpha_d\,(D_k-\tilde D_{k-1}),\qquad \alpha_d=\frac{\Delta t}{\Delta t+1/\omega_f}=\frac{\Delta t}{\Delta t+1/(2\pi f_c)},
 \label{eq:dfilter}
 \end{equation}
-This adds phase lag $\arctan(f/f_c)$ at frequency $f$, so $f_c$ must be placed well above the loop crossover but well below the noise band.
+where $\alpha_d$ weights the new sample (the complement of $\alpha_{\mathrm{cf}}$ in \cref{eq:cfdiscrete}, which weighted the previous state). This adds phase lag $\arctan(f/f_c)=\arctan(\omega/\omega_f)$ at frequency $f$, so $f_c$ must be placed well above the loop crossover but well below the noise band.
 
 \subsection{Setpoint weighting and feedforward}
 
@@ -235,10 +235,10 @@ Two standard remedies:
 \begin{figure}[ht]
 \centering
 \includegraphics[width=\textwidth]{figs/fig_windup.pdf}
-\caption{Step of \SI{60}{\degree} with a torque limit. Without anti-windup (red) the integral state grows during the long saturated phase and the response overshoots; clamping and back-calculation keep the integral small and the response well behaved.}
+\caption{Step of \SI{60}{\degree} on the unit-inertia plant ($b=\SI{0.5}{s^{-1}}$) with gains $K_p=40$, $K_i=60$, $K_d=6$, limit $u_{\max}=\SI{40}{\degree/s^2}$, and back-calculation gain $K_b=\SI{20}{s^{-1}}$ ($T_t=\SI{50}{ms}$). Without anti-windup (red) the integral state grows during the long saturated phase and the response overshoots; clamping and back-calculation keep the integral small and the response well behaved.}
 \label{fig:windup}
 \end{figure}
 
 \begin{pocbox}{PID implementation}
-\texttt{controllers.py} contains a single \texttt{PID} class implementing \cref{eq:pid_disc} with: derivative on measurement, a first-order D-term filter \cref{eq:dfilter}, optional feedforward, back-calculation anti-windup \cref{eq:backcalc} driven by the mixer's \texttt{saturated} flag, and output limits. All rate, attitude, velocity and position loops reuse this class with different gains, so analytical results from this chapter apply uniformly.
+\texttt{controllers.py} contains a single \texttt{PID} class implementing \cref{eq:pid_disc} with: derivative on measurement, a first-order D-term filter \cref{eq:dfilter}, optional feedforward, output limits, and back-calculation anti-windup \cref{eq:backcalc} driven by the per-axis saturation residual $u_{\mathrm{sat}}-u$ (passed from the mixer's achieved torque $\vect\tau_{\mathrm{ach}}$ when downstream allocation saturates, with conditional-clamping fallback if only the boolean \texttt{saturated} flag is supplied). All rate, attitude, velocity and position loops reuse this class with different gains, so analytical results from this chapter apply uniformly.
 \end{pocbox}

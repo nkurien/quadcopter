@@ -22,7 +22,7 @@ The matrix $\skewm{\vect a}$ of \cref{eq:Rdot} satisfies
 \skewm{\vect a}^\top=-\skewm{\vect a},\qquad
 \vect R\skewm{\vect a}\vect R^\top=\skewm{\vect R\vect a}\quad(\vect R\in SO(3)).
 \end{equation}
-The last identity says that rotating the cross-product operator is the same as rotating its vector, and is what lets angular velocity be moved between frames. The matrix exponential $\exp(\skewm{\vect\omega}\,\dd t)=\vect I+\skewm{\vect\omega}\dd t+\tfrac12\skewm{\vect\omega}^2\dd t^2+\cdots$ is the rotation by angle $\lVert\vect\omega\rVert\dd t$ about $\vect\omega$ (Rodrigues' formula, \cref{sec:euler} and \cref{eq:qrot}).
+The last identity says that rotating the cross-product operator is the same as rotating its vector, and is what lets angular velocity be moved between frames. The matrix exponential $\exp(\skewm{\vect\omega}\,\dd t)=\vect I+\skewm{\vect\omega}\dd t+\tfrac12\skewm{\vect\omega}^2\dd t^2+\cdots$ is the rotation by angle $\lVert\vect\omega\rVert\dd t$ about $\vect\omega$ (Rodrigues' formula, \cref{sec:qrot} and \cref{eq:qrot}).
 
 \section{Small-angle approximations}
 
@@ -52,7 +52,7 @@ For a matrix variable $\vect X$ and constant $\vect A$ (with $\vect A$ symmetric
 \end{equation}
 In \cref{ch:estimation} the first identity gives $-2\vect P^-\vect H^\top$ from the term $-2\tr(\vect K\vect H\vect P^-)$ in the expanded posterior covariance (using $\vect P^-=\vect P^{-\top}$), and the second gives $2\vect K(\vect H\vect P^-\vect H^\top+\vect R_m)$ from the quadratic terms.
 
-\section{Linear algebra facts used}
+\section{Linear algebra and polynomial stability facts}
 
 \begin{itemize}
   \item If the rows of a square matrix $\vect M$ are orthogonal with squared norms $d_i$, then $\vect M\vect M^\top=\diag(d_i)$ and $\vect M^{-1}=\vect M^\top\diag(d_i)^{-1}$ (\cref{ch:allocation}).

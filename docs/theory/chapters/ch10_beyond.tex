@@ -56,15 +56,18 @@ Two lessons follow. First, \emph{the optimal controller for a double integrator 
 
 MPC solves, at every control step, a finite-horizon version of the problem above with explicit constraints:
 \begin{equation}
-\min_{\vect u_0,\ldots,\vect u_{N-1}}\ \sum_{k=0}^{N-1}\bigl(\lVert\vect x_k-\vect x_k^{\mathrm{ref}}\rVert_{\vect Q}^2+\lVert\vect u_k\rVert_{\vect R}^2\bigr)+\lVert\vect x_N\rVert_{\vect P}^2
-\quad\text{s.t.}\quad\vect x_{k+1}=f(\vect x_k,\vect u_k),\ \ \vect u_{\min}\le\vect u_k\le\vect u_{\max}.
+\begin{gathered}
+\min_{\vect u_0,\ldots,\vect u_{N-1}}\ \sum_{k=0}^{N-1}\bigl(\lVert\vect x_k-\vect x_k^{\mathrm{ref}}\rVert_{\vect Q}^2+\lVert\vect u_k-\vect u_k^{\mathrm{ref}}\rVert_{\vect R}^2\bigr)+\lVert\vect x_N-\vect x_N^{\mathrm{ref}}\rVert_{\vect P}^2,\\
+\text{subject to}\quad \vect x_{k+1}=f(\vect x_k,\vect u_k),\qquad \vect u_{\min}\le\vect u_k\le\vect u_{\max},
+\end{gathered}
 \end{equation}
+where $\vect u_k^{\mathrm{ref}}$ is the reference (e.g.\ hover) input.
 It applies only the first control $\vect u_0$ and repeats at the next step (``receding horizon''). Constraints are explicit, so motor saturation, tilt limits and obstacle margins are part of the problem rather than being patched on afterwards. The cost is computation: a quadratic or nonlinear programme must be solved at hundreds of hertz, which is feasible on companion computers but heavy for microcontrollers. MPC is a natural extension for trajectory tracking.
 
 \section{Geometric control on \texorpdfstring{$SE(3)$}{SE(3)}}
 
 The cascaded controller of \cref{ch:cascade} uses small-angle reasoning in places (the bandwidth separation) and can lose performance far from hover.
-Geometric controllers (Lee, Leok and McClamroch, 2010) design the control law directly on the manifold $SE(3)=\R^3\times SO(3)$. The attitude error is $\vect e_R=\tfrac12(\vect R_d^\top\vect R-\vect R^\top\vect R_d)^\vee$ (the vee map recovers the vector from a skew-symmetric matrix); a Lyapunov argument proves almost-global stability, with no Euler-angle singularity. The quaternion law \cref{eq:attq} is a close relative of this construction.
+Geometric controllers (Lee, Leok and McClamroch, 2010~\cite{lee}) design the control law directly on the manifold $SE(3)=\R^3\times SO(3)$. The attitude error is $\vect e_R=\tfrac12(\vect R_d^\top\vect R-\vect R^\top\vect R_d)^\vee$ (the vee map recovers the vector from a skew-symmetric matrix); a Lyapunov argument proves almost-global stability, with no Euler-angle singularity. The quaternion law \cref{eq:attq} is a close relative of this construction.
 
 \section{Other directions}
 

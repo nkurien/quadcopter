@@ -13,7 +13,7 @@ Flight controllers therefore use a \emph{cascade}: nested loops, each controllin
   est/.style={draw,rounded corners=2pt,minimum height=8mm,minimum width=48mm,align=center,font=\footnotesize,fill=cAqua!10},
   lab/.style={font=\scriptsize,midway,above,inner sep=1.5pt}]
   \node[blk] (pos) at (0,0) {Position\\P loop};
-  \node[blk] (vel) at (3.5,0) {Velocity\\PID loop};
+  \node[blk] (vel) at (3.5,0) {Velocity\\PI loop};
   \node[blk] (thr) at (7.0,0) {Thrust vector\\$\to$ attitude ref.};
   \node[blk] (att) at (10.5,0) {Attitude\\P loop};
   \node[blk] (rate) at (10.5,-2.6) {Rate\\PID loop};
@@ -24,13 +24,14 @@ Flight controllers therefore use a \emph{cascade}: nested loops, each controllin
   \draw[->] (pos.east) -- (vel.west) node[lab] {$\vect v_{\mathrm{ref}}$};
   \draw[->] (vel.east) -- (thr.west) node[lab] {$\vect a_{\mathrm{des}}$};
   \draw[->] (thr.east) -- (att.west) node[lab] {$\vect q_{\mathrm{ref}}$};
-  \draw[->] (thr.south) -- ++(0,-0.75) node[right,font=\scriptsize,pos=0.6] {$T$} -| ([xshift=-4mm]mix.north);
+  \draw[->] ([xshift=-4mm]thr.south) -- ([xshift=-4mm]mix.north) node[left,font=\scriptsize,pos=0.5] {$T$};
+  \draw[<-] ([xshift=6mm]thr.south) -- ++(0,-0.75) node[below,font=\scriptsize] {$\psi_{\mathrm{des}}$};
   \draw[->] (att.south) -- (rate.north) node[midway,right,font=\scriptsize] {$\vect\omega_{\mathrm{ref}}$};
   \draw[->] (rate.west) -- (mix.east) node[lab] {$\vect\tau$};
   \draw[->] (mix.west) -- (mot.east) node[lab] {$\omega_{i,\mathrm{cmd}}$};
   \draw[->] (mot.south) -- (mot.south |- est.north) node[midway,right,font=\scriptsize] {IMU, position sensor};
   \draw[dashed,cAqua!70!black] (est.east) -- (12.4,-4.5) -- (12.4,1.05) -- (0,1.05);
-  \foreach \x in {0,3.5,7.0,10.5} \draw[->,dashed,cAqua!70!black] (\x,1.05) -- (\x,0.475);
+  \foreach \x in {0,3.5,10.5} \draw[->,dashed,cAqua!70!black] (\x,1.05) -- (\x,0.475);
   \draw[->,dashed,cAqua!70!black] (12.4,-2.6) -- (rate.east);
   \node[font=\scriptsize,cAqua!60!black,anchor=south west] at (0.1,1.05) {estimated state $\hat{\vect x}$ feeds every loop};
 \end{tikzpicture}
@@ -55,13 +56,16 @@ Attitude loop: $\phi=p/s$ and $p_{\mathrm{ref}}=K_\phi(\phi_{\mathrm{ref}}-\phi)
 \]
 \end{derivation}
 \begin{keybox}{Result: cascade bandwidth rule}
-The outer-loop damping is $\zeta=1/(2\sqrt{K_\phi\tau_c})$, so to keep $\zeta\ge0.7$ requires
+The outer-loop damping is $\zeta=1/(2\sqrt{K_\phi\tau_c})$, so keeping $\zeta\ge\zeta_{\min}$ requires
 \begin{equation}
-K_\phi\le\frac{1}{4\zeta^2\tau_c}\approx\frac{0.5}{\tau_c}.
+K_\phi\le\frac{1}{4\zeta_{\min}^2\tau_c}
+\quad\Longrightarrow\quad
+K_\phi\le\frac{1}{4\tau_c}\ \ (\zeta\ge1),\qquad
+K_\phi\le\frac{1}{2\tau_c}\ \ (\zeta\ge0.71).
 \label{eq:cascade_rule}
 \end{equation}
 \end{keybox}
-For $K_\phi\tau_c=0.25$ the loop is critically damped ($\zeta=1$); at $K_\phi\tau_c=1$ it has $\zeta=0.5$ and $16\%$ overshoot (\cref{fig:cascade_ratio}). The practical rule: \emph{choose the outer loop bandwidth at most about half the inner loop bandwidth, preferably a third to a quarter}. Exactly the same argument bounds each successive pair of loops. Doubling the outer gain without retuning the inner one is a common reason that a tuned vehicle begins to oscillate slowly.
+For $K_\phi\tau_c=0.25$ the loop is critically damped ($\zeta=1$); at $K_\phi\tau_c=1$ it has $\zeta=0.5$ and $16\%$ overshoot (\cref{fig:cascade_ratio}). The PoC design rule is therefore to \emph{choose each outer-loop bandwidth at most about a quarter of the next inner loop} (up to about a third when the inner loop has extra margin, as in \cref{tab:gains}), leaving ample margin before reaching the $\zeta=0.71$ upper bound at $1/(2\tau_c)$. Exactly the same argument bounds each successive pair of loops. Doubling the outer gain without retuning the inner one is a common reason that a tuned vehicle begins to oscillate slowly.
 
 \begin{figure}[ht]
 \centering
@@ -110,11 +114,11 @@ T\,\vect R\ez=m\bigl(\vect a_{\mathrm{des}}+g\,\ez\bigr)=:\vect F_{\mathrm{des}}
 \end{equation}
 Taking norms gives the thrust magnitude, and the direction of $\vect F_{\mathrm{des}}$ is the desired body $z$ axis:
 \begin{equation}
-T=\lVert\vect F_{\mathrm{des}}\rVert\ \ \ (\text{or } \vect F_{\mathrm{des}}\!\cdot\!\vect R\ez\ \text{in tilt-compensated form}),\qquad
+T=\lVert\vect F_{\mathrm{des}}\rVert\ \ \ (\text{or } \vect F_{\mathrm{des}}\!\cdot\!\vect R\ez\ \text{projected onto the current body $z$ axis}),\qquad
 \vect z_{B,\mathrm{des}}=\frac{\vect F_{\mathrm{des}}}{\lVert\vect F_{\mathrm{des}}\rVert}.
 \label{eq:Tzdes}
 \end{equation}
-For small angles, the vertical component of \cref{eq:Fdes} gives $T\cth\cph=m(a_{z,\mathrm{des}}+g)$, i.e.\ the thrust is \emph{increased by $1/(\cth\cph)$} when tilted so that the vertical acceleration is unchanged.
+The projection form $T=\vect F_{\mathrm{des}}\!\cdot\!\vect R\ez$ (Mellinger and Kumar~\cite{mellinger}; Lee et al.~\cite{lee}) reduces thrust when the vehicle is momentarily misaligned with $\vect z_{B,\mathrm{des}}$; the PoC uses $T=\lVert\vect F_{\mathrm{des}}\rVert$. For any tilt angle (exact, not only for small angles), the vertical component of \cref{eq:Fdes} gives $T\cth\cph=m(a_{z,\mathrm{des}}+g)$, i.e.\ the thrust is \emph{increased by $1/(\cth\cph)$} when tilted so that vertical acceleration is preserved.
 
 \begin{derivation}
 This fixes only the third axis. The remaining degree of freedom is the heading, set by a desired yaw $\psi_{\mathrm{des}}$. Define $\vect x_C=(\cos\psi_{\mathrm{des}},\sin\psi_{\mathrm{des}},0)$. Then
@@ -126,6 +130,7 @@ This fixes only the third axis. The remaining degree of freedom is the heading, 
 \end{equation}
 By construction the three columns are unit length and mutually orthogonal and form a right-handed set ($\vect x\times\vect y=\vect z$), so $\vect R_{\mathrm{des}}\in SO(3)$. The first column is the projection of $\vect x_C$ onto the plane perpendicular to $\vect z_{B,\mathrm{des}}$, which is as close as possible to the commanded heading. The construction is singular only when $\vect z_{B,\mathrm{des}}\parallel\vect x_C$, i.e.\ the thrust vector points exactly along the heading direction, a vehicle on its side.
 \end{derivation}
+Before forming $\vect F_{\mathrm{des}}$, the PoC applies two safety limits from configuration: the vertical specific force is floored at $a_{z,\mathrm{des}}+g\ge 0.1\,g$ so $\vect z_{B,\mathrm{des}}$ remains strictly upward, and the horizontal acceleration magnitude $\sqrt{a_{x,\mathrm{des}}^2+a_{y,\mathrm{des}}^2}$ is clamped to $(a_{z,\mathrm{des}}+g)\tan\theta_{\max}$ (default $\theta_{\max}=\SI{30}{\degree}$) so large position errors cannot command inverted attitudes.
 Converting $\vect R_{\mathrm{des}}$ to $\vect q_{\mathrm{ref}}$ gives the reference for \cref{eq:attq}.
 
 \section{Velocity and position loops}
