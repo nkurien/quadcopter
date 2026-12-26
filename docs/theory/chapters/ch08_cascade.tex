@@ -150,6 +150,10 @@ The integral term in the velocity loop learns the constant acceleration that bal
 
 From \cref{eq:lin_trans}, $\ddot x=g\theta$: the velocity loop's output acceleration $a_{\mathrm{des}}$ becomes a pitch angle $\theta_{\mathrm{ref}}=a_{\mathrm{des},x}/g$, and the angle loop converts this into a rate, which the rate loop converts into torque. Reading the cascade right-to-left reproduces the chain of integrators $\tau\to\omega\to\theta\to v\to p$ one stage at a time, each with a gain consistent with \cref{eq:cascade_rule}.
 
+\subsection{Per-loop bounded-hold fault handling}
+
+Each cascade stage validates its inputs before updating any integrator or filter state and maintains an independent fault timer (\texttt{rate\_fault}, \texttt{attitude\_fault}, and \texttt{position\_fault}) so healthy inner-loop ticks cannot mask an outer-loop fault and a slow \SI{100}{Hz} position tick cannot trip an inner-loop limit. On non-finite inputs (or $\Delta t\le0$ in the embedded ports), the affected loop holds its last valid output and accumulates fault hold time. Exceeding a loop's hold limit (\texttt{max\_fault\_hold\_s} $= \SI{5}{ms}$ for the \SI{1}{kHz} rate and \SI{500}{Hz} attitude loops; \texttt{max\_position\_fault\_hold\_s} $= \SI{50}{ms}$ for the \SI{100}{Hz} position/velocity loop) sets a latched supervisor flag (\texttt{fault\_latched}) that remains raised until an explicit \texttt{reset()}. Once valid data returns, normal control resumes immediately; the flight-controller core never cuts motors on its own.
+
 \begin{pocbox}{cascade structure and loop rates}
 Rate loop at \SI{1}{kHz}, attitude loop at \SI{500}{Hz}, velocity/position/altitude loops at \SI{100}{Hz}. Slower outer loops are valid because their bandwidth is far below the Nyquist limit; they also leave inner loops unaffected by outer-loop computation time. All loops read the same estimated state $\hat{\vect x}$ (\cref{ch:estimation}). The attitude and thrust-vector stages are implemented exactly as \cref{eq:attq,eq:Tzdes,eq:Rdes}.
 \end{pocbox}

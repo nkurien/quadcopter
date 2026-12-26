@@ -83,9 +83,11 @@ Rate, yaw & $K_{\omega z}$ & \SI{0.148}{N.m.s/rad} & \cref{eq:Kw} with $J_{zz}$ 
  & $K_{i\omega,z}$ & \SI{0}{N.m/rad} & disabled by default \\
 Attitude, roll/pitch & $K_\phi$ & $8\ \mathrm{s^{-1}}$ & \cref{eq:cascade_rule}: $K_\phi\tau_c=0.30$ \\
 Attitude, yaw & $K_\psi$ & $3\ \mathrm{s^{-1}}$ & lower yaw authority \\
-Velocity, horizontal & $K_{vp}$ ($K_{vi}$, $K_{bv}$) & $2\ \mathrm{s^{-1}}$ ($0.5\ \mathrm{s^{-2}}$, $2\ \mathrm{s^{-1}}$) & $\le K_\phi/4$; tilt-clamp anti-windup \\
+Velocity, horizontal & $K_{vp}$ ($K_{vi}$) & $2\ \mathrm{s^{-1}}$ ($0.5\ \mathrm{s^{-2}}$) & $\le K_\phi/4$ \\
+ & $K_{bv}$ & $2\ \mathrm{s^{-1}}$ & tilt-clamp anti-windup \\
 Position, horizontal & $K_{pp}$ & $0.5\ \mathrm{s^{-1}}$ & $\le K_{vp}/4$ \\
-Velocity, vertical & $K_{vp,z}$ ($K_{vi,z}$, $K_{bv,z}$) & $4\ \mathrm{s^{-1}}$ ($2\ \mathrm{s^{-2}}$, $4\ \mathrm{s^{-1}}$) & thrust acts directly; thrust-cap anti-windup \\
+Velocity, vertical & $K_{vp,z}$ ($K_{vi,z}$) & $4\ \mathrm{s^{-1}}$ ($2\ \mathrm{s^{-2}}$) & thrust acts directly \\
+ & $K_{bv,z}$ & $4\ \mathrm{s^{-1}}$ & thrust-cap anti-windup \\
 Position, vertical & $K_{pp,z}$ & $1.0\ \mathrm{s^{-1}}$ & $\le K_{vp,z}/4$ \\
 \bottomrule
 \end{tabular}
