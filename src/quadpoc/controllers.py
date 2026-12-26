@@ -231,8 +231,21 @@ class PID:
         if cfg.ki == 0.0 or cfg.anti_windup == "none" or st.last_dt <= 0.0:
             return
 
-        if u_applied is not None and cfg.anti_windup == "backcalc":
-            st.integral += cfg.kb * (u_applied - st.last_u_raw) * st.last_dt
+        if u_applied is not None:
+            if not math.isfinite(u_applied):
+                return
+            if cfg.anti_windup == "backcalc":
+                st.integral += cfg.kb * (u_applied - st.last_u) * st.last_dt
+                st.last_u = u_applied
+                return
+            residual = st.last_u - u_applied
+            pushing_further = (residual > 1e-9 and st.last_error > 0.0) or (
+                residual < -1e-9 and st.last_error < 0.0
+            )
+            if pushing_further:
+                st.integral -= st.last_integral_delta
+                st.last_integral_delta = 0.0
+            st.last_u = u_applied
             return
 
         pushing_further = (st.last_error > 0.0 and st.last_u_raw > 0.0) or (
@@ -449,8 +462,11 @@ def thrust_vector_to_attitude(
             ay *= scale
 
     f_des = veh.mass * np.array([ax, ay, az_plus_g], dtype=np.float64)
-    thrust = float(np.linalg.norm(f_des))
-    z_b = f_des / thrust
+    thrust_raw = float(np.linalg.norm(f_des))
+    z_b = f_des / thrust_raw
+    t_min_total = 4.0 * veh.k_t * (veh.omega_min**2)
+    t_max_total = 4.0 * veh.t_max_per_motor
+    thrust = min(max(thrust_raw, t_min_total), t_max_total)
 
     x_c = np.array([math.cos(yaw_des), math.sin(yaw_des), 0.0], dtype=np.float64)
     y_raw = np.cross(z_b, x_c)
@@ -500,8 +516,9 @@ class CascadedController:
                 PIDConfig(
                     kp=gains.velocity.kp[i],
                     ki=gains.velocity.ki[i],
-                    kb=1.0,
+                    kb=gains.velocity.kb[i],
                     anti_windup=anti_windup,
+                    max_fault_hold_s=params.rates.max_fault_hold_s,
                 )
             )
             for i in range(3)
@@ -572,21 +589,30 @@ class CascadedController:
             ],
             dtype=np.float64,
         )
-        self.a_des = np.array(
+        a_pid = np.array(
             [
                 self.velocity_pids[i].step(float(self.v_ref[i]), float(est.v[i]), dt).u
-                + float(a_feed[i])
                 for i in range(3)
             ],
             dtype=np.float64,
         )
-        self.t_cmd, self.q_ref, _ = thrust_vector_to_attitude(
+        self.a_des = a_pid + a_feed
+        self.t_cmd, self.q_ref, R_des = thrust_vector_to_attitude(
             self.a_des,
             float(yaw_ref),
             self.params,
             max_tilt_rad=self.max_tilt_rad,
             min_specific_force_g=self.params.gains.position.min_specific_force_g,
         )
+        # Feed 3-D post-clamp (tilt + specific-force floor + thrust cap) acceleration back
+        veh = self.params.vehicle
+        a_achieved = (self.t_cmd / veh.mass) * R_des[:, 2] - np.array(
+            [0.0, 0.0, veh.gravity], dtype=np.float64
+        )
+        a_pid_achieved = a_achieved - a_feed
+        for i in range(3):
+            if abs(float(a_pid_achieved[i] - a_pid[i])) > 1e-9:
+                self.velocity_pids[i].notify_saturation(True, u_applied=float(a_pid_achieved[i]))
         return self.t_cmd, self.q_ref.copy()
 
     def update_attitude(

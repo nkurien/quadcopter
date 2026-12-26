@@ -326,6 +326,47 @@ void test_fault_guards_nan_zero_dt_and_zero_kf_variance() {
     }
 }
 
+void test_velocity_anti_windup_thrust_cap_and_pid_notify() {
+    // 1. PID notify_saturation does not double-count internal limits
+    quadpoc::PidConfig cfg{};
+    cfg.kp = 1.0f;
+    cfg.ki = 10.0f;
+    cfg.kb = 5.0f;
+    cfg.u_min = -1.0f;
+    cfg.u_max = 1.0f;
+    cfg.anti_windup = quadpoc::AntiWindupMode::Backcalc;
+    quadpoc::Pid pid{cfg};
+    const auto out = pid.step(3.0f, 0.0f, 0.1f);
+    const float i_after = pid.state.integral;
+    pid.notify_saturation(true, out.u);
+    pid.notify_saturation(true, out.u);
+    check(std::fabs(pid.state.integral - i_after) < 1e-6f, "no backcalc double-count");
+
+    // 2. Clamp mode does not freeze axis when u_applied == u
+    quadpoc::PidConfig c_cfg{};
+    c_cfg.kp = 0.08f;
+    c_cfg.ki = 0.20f;
+    c_cfg.kb = 20.0f;
+    c_cfg.anti_windup = quadpoc::AntiWindupMode::Clamp;
+    quadpoc::Pid pid_c{c_cfg};
+    const auto out_c = pid_c.step(1.0f, 0.0f, 0.001f);
+    const float ic_before = pid_c.state.integral;
+    pid_c.notify_saturation(true, out_c.u);
+    check(std::fabs(pid_c.state.integral - ic_before) < 1e-6f, "clamp skips unsaturated axis");
+
+    // 3. CascadedController caps thrust <= 4 * T_max and prevents 3-D velocity windup
+    const auto& p = quadpoc::kDefaultParams;
+    const float t_max_total = 4.0f * p.vehicle.t_max_per_motor();
+    quadpoc::CascadedController ctrl(p, quadpoc::AntiWindupMode::Backcalc);
+    const quadpoc::StateEstimate est{};
+    for (int k = 0; k < 200; ++k) {
+        const auto res = ctrl.update_position(est, {50.0f, 0.0f, 25.0f}, 0.0f, p.rates.dt_position);
+        check(res.first <= t_max_total + 1e-4f, "thrust capped at 4*T_max");
+    }
+    check(ctrl.velocity_pids[2].state.integral < 20.0f, "z velocity integral bounded");
+    check(ctrl.velocity_pids[0].state.integral < 20.0f, "x velocity integral bounded");
+}
+
 }  // namespace
 
 int main() {
@@ -337,6 +378,7 @@ int main() {
     test_velocity_kf_and_accel_tilt();
     test_mahony_position_dropout_recovery();
     test_fault_guards_nan_zero_dt_and_zero_kf_variance();
-    std::printf("C++ unit tests: 8/8 passed\n");
+    test_velocity_anti_windup_thrust_cap_and_pid_notify();
+    std::printf("C++ unit tests: 9/9 passed\n");
     return 0;
 }

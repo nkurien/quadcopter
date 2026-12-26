@@ -500,6 +500,7 @@ pub struct AttitudeGains {{
 pub struct VelocityGains {{
     pub kp: [f32; 3],
     pub ki: [f32; 3],
+    pub kb: [f32; 3],
 }}
 
 #[derive(Debug, Clone, Copy)]
@@ -576,6 +577,7 @@ pub const DEFAULT_PARAMS: Params = Params {{
         velocity: VelocityGains {{
             kp: {_f32_arr3(g.velocity.kp)},
             ki: {_f32_arr3(g.velocity.ki)},
+            kb: {_f32_arr3(g.velocity.kb)},
         }},
         position: PositionGains {{
             kp: {_f32_arr3(g.position.kp)},
@@ -670,6 +672,7 @@ struct AttitudeGains {{
 struct VelocityGains {{
     std::array<float, 3> kp;
     std::array<float, 3> ki;
+    std::array<float, 3> kb;
 }};
 
 struct PositionGains {{
@@ -738,6 +741,7 @@ constexpr Params kDefaultParams{{
         VelocityGains{{
             {_cpp_f32_arr3(g.velocity.kp)},
             {_cpp_f32_arr3(g.velocity.ki)},
+            {_cpp_f32_arr3(g.velocity.kb)},
         }},
         PositionGains{{
             {_cpp_f32_arr3(g.position.kp)},

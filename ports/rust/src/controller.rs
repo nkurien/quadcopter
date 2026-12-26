@@ -71,9 +71,10 @@ pub fn thrust_vector_to_attitude(
     }
 
     let f_des = [veh.mass * ax, veh.mass * ay, veh.mass * az_plus_g];
-    let thrust = norm3(f_des);
-    let inv_t = 1.0 / thrust;
+    let thrust_raw = norm3(f_des);
+    let inv_t = 1.0 / thrust_raw;
     let z_b = [f_des[0] * inv_t, f_des[1] * inv_t, f_des[2] * inv_t];
+    let thrust = thrust_raw.clamp(4.0 * veh.t_min_per_motor(), 4.0 * veh.t_max_per_motor());
 
     let (sy, cy) = sincosf(yaw_des);
     let x_c = [cy, sy, 0.0];
@@ -261,8 +262,9 @@ impl CascadedController {
 
             let mut v_cfg = PidConfig::new(gains.velocity.kp[i]);
             v_cfg.ki = gains.velocity.ki[i];
-            v_cfg.kb = 1.0;
+            v_cfg.kb = gains.velocity.kb[i];
             v_cfg.anti_windup = anti_windup;
+            v_cfg.max_fault_hold_s = params.rates.max_fault_hold_s;
             vel_pids[i] = Pid::new(v_cfg);
         }
         Self {
@@ -318,7 +320,7 @@ impl CascadedController {
                 .step(self.v_ref[i], est.v[i], dt, None, 0.0)
                 .u;
         }
-        let (t, q, _) = thrust_vector_to_attitude(
+        let (t, q, r_des) = thrust_vector_to_attitude(
             self.a_des,
             yaw_ref,
             &self.params.vehicle,
@@ -327,6 +329,17 @@ impl CascadedController {
         );
         self.t_cmd = t;
         self.q_ref = q;
+        let inv_m = 1.0 / self.params.vehicle.mass;
+        let a_ach = [
+            t * inv_m * r_des[0][2],
+            t * inv_m * r_des[1][2],
+            t * inv_m * r_des[2][2] - self.params.vehicle.gravity,
+        ];
+        for (i, &ach_i) in a_ach.iter().enumerate() {
+            if crate::math::fabsf(ach_i - self.a_des[i]) > 1e-6 {
+                self.velocity_pids[i].notify_saturation(true, Some(ach_i));
+            }
+        }
         (t, q)
     }
 

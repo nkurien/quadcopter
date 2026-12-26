@@ -69,6 +69,7 @@ pub struct AttitudeGains {
 pub struct VelocityGains {
     pub kp: [f32; 3],
     pub ki: [f32; 3],
+    pub kb: [f32; 3],
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -145,6 +146,7 @@ pub const DEFAULT_PARAMS: Params = Params {
         velocity: VelocityGains {
             kp: [2.0_f32, 2.0_f32, 4.0_f32],
             ki: [0.5_f32, 0.5_f32, 2.0_f32],
+            kb: [2.0_f32, 2.0_f32, 4.0_f32],
         },
         position: PositionGains {
             kp: [0.5_f32, 0.5_f32, 1.0_f32],

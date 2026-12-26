@@ -55,9 +55,11 @@ inline std::tuple<float, Quat, Mat3> thrust_vector_to_attitude(
     }
 
     const Vec3 f_des{veh.mass * ax, veh.mass * ay, veh.mass * az_plus_g};
-    const float thrust = norm3(f_des);
-    const float inv_t = 1.0f / thrust;
+    const float thrust_raw = norm3(f_des);
+    const float inv_t = 1.0f / thrust_raw;
     const Vec3 z_b{f_des[0] * inv_t, f_des[1] * inv_t, f_des[2] * inv_t};
+    const float thrust =
+        std::clamp(thrust_raw, 4.0f * veh.t_min_per_motor(), 4.0f * veh.t_max_per_motor());
 
     const Vec3 x_c{std::cos(yaw_des), std::sin(yaw_des), 0.0f};
     Vec3 y_raw = cross3(z_b, x_c);
@@ -234,8 +236,9 @@ public:
             PidConfig v_cfg{};
             v_cfg.kp = p.gains.velocity.kp[i];
             v_cfg.ki = p.gains.velocity.ki[i];
-            v_cfg.kb = 1.0f;
+            v_cfg.kb = p.gains.velocity.kb[i];
             v_cfg.anti_windup = anti_windup;
+            v_cfg.max_fault_hold_s = p.rates.max_fault_hold_s;
             velocity_pids[i] = Pid{v_cfg};
         }
     }
@@ -278,6 +281,18 @@ public:
         );
         t_cmd = std::get<0>(res);
         q_ref = std::get<1>(res);
+        const Mat3& r_des = std::get<2>(res);
+        const float inv_m = 1.0f / params.vehicle.mass;
+        const Vec3 a_ach{
+            t_cmd * inv_m * r_des[0][2],
+            t_cmd * inv_m * r_des[1][2],
+            t_cmd * inv_m * r_des[2][2] - params.vehicle.gravity,
+        };
+        for (std::size_t i = 0; i < 3; ++i) {
+            if (std::fabs(a_ach[i] - a_des[i]) > 1e-6f) {
+                velocity_pids[i].notify_saturation(true, a_ach[i]);
+            }
+        }
         return {t_cmd, q_ref};
     }
 

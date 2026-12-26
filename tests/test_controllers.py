@@ -203,3 +203,34 @@ class TestPIDFaultHandling:
         pid.reset()
         assert not pid.state.fault_latched
         assert pid.state.fault_count == 0
+
+
+class TestPIDNotifySaturationEdgeCases:
+    """Anti-windup double-count and clamp-desaturation edge cases (P0.4)."""
+
+    def test_backcalc_does_not_double_count_internal_limits_and_external_notify(self) -> None:
+        # Arrange: PID saturates internally at u_max=1.0, then receives u_applied=1.0
+        pid = PID(PIDConfig(kp=1.0, ki=10.0, kb=5.0, u_min=-1.0, u_max=1.0, anti_windup="backcalc"))
+        out = pid.step(ref=3.0, meas=0.0, dt=0.1)
+        assert out.saturated
+        i_after_step = pid.state.integral
+
+        # Act: notifying with u_applied == out.u (and calling twice) must be a no-op
+        pid.notify_saturation(True, u_applied=out.u)
+        pid.notify_saturation(True, u_applied=out.u)
+
+        # Assert
+        assert pid.state.integral == pytest.approx(i_after_step, abs=1e-12)
+
+    def test_clamp_mode_does_not_freeze_axis_when_u_applied_matches_command(self) -> None:
+        # Arrange: simulates mixer collective-shift desaturation where tau_achieved == tau_cmd
+        pid = PID(PIDConfig(kp=0.08, ki=0.20, kb=20.0, anti_windup="clamp"))
+        out = pid.step(ref=1.0, meas=0.0, dt=0.001)
+        i_before = pid.state.integral
+        assert i_before > 0.0
+
+        # Act: mixer reports saturated=True, but this axis received its exact requested command
+        pid.notify_saturation(True, u_applied=out.u)
+
+        # Assert: integrator must NOT be unwound on an unsaturated axis
+        assert pid.state.integral == pytest.approx(i_before, abs=1e-12)

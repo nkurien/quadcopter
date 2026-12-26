@@ -249,10 +249,23 @@ impl Pid {
             return;
         }
         if let Some(applied) = u_applied {
-            if cfg.anti_windup == AntiWindupMode::Backcalc {
-                st.integral += cfg.kb * (applied - st.last_u_raw) * st.last_dt;
+            if !applied.is_finite() {
                 return;
             }
+            if cfg.anti_windup == AntiWindupMode::Backcalc {
+                st.integral += cfg.kb * (applied - st.last_u) * st.last_dt;
+                st.last_u = applied;
+                return;
+            }
+            let residual = st.last_u - applied;
+            let pushing_further = (residual > 1e-6 && st.last_error > 0.0)
+                || (residual < -1e-6 && st.last_error < 0.0);
+            if pushing_further {
+                st.integral -= st.last_integral_delta;
+                st.last_integral_delta = 0.0;
+            }
+            st.last_u = applied;
+            return;
         }
         let pushing_further = (st.last_error > 0.0 && st.last_u_raw > 0.0)
             || (st.last_error < 0.0 && st.last_u_raw < 0.0);

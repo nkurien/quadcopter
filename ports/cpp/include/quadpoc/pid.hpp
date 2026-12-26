@@ -177,8 +177,23 @@ public:
             state.last_dt <= 0.0f) {
             return;
         }
-        if (u_applied.has_value() && config.anti_windup == AntiWindupMode::Backcalc) {
-            state.integral += config.kb * (*u_applied - state.last_u_raw) * state.last_dt;
+        if (u_applied.has_value()) {
+            if (!std::isfinite(*u_applied)) {
+                return;
+            }
+            if (config.anti_windup == AntiWindupMode::Backcalc) {
+                state.integral += config.kb * (*u_applied - state.last_u) * state.last_dt;
+                state.last_u = *u_applied;
+                return;
+            }
+            const float residual = state.last_u - *u_applied;
+            const bool pushing_further = (residual > 1e-6f && state.last_error > 0.0f) ||
+                                         (residual < -1e-6f && state.last_error < 0.0f);
+            if (pushing_further) {
+                state.integral -= state.last_integral_delta;
+                state.last_integral_delta = 0.0f;
+            }
+            state.last_u = *u_applied;
             return;
         }
         const bool pushing_further =

@@ -42,6 +42,7 @@ struct AttitudeGains {
 struct VelocityGains {
     std::array<float, 3> kp;
     std::array<float, 3> ki;
+    std::array<float, 3> kb;
 };
 
 struct PositionGains {
@@ -110,6 +111,7 @@ constexpr Params kDefaultParams{
         VelocityGains{
             {2.0f, 2.0f, 4.0f},
             {0.5f, 0.5f, 2.0f},
+            {2.0f, 2.0f, 4.0f},
         },
         PositionGains{
             {0.5f, 0.5f, 1.0f},

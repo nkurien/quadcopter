@@ -253,3 +253,73 @@ class TestFullCascadeIntegrationAndPlotting:
         assert pdf.exists()
         assert pdf.stat().st_size > 1000
         assert pdf.read_bytes().startswith(b"%PDF")
+
+
+class TestVelocityLoopAntiWindupAndThrustCap:
+    """3-D velocity anti-windup and thrust capping under large manoeuvres (P0.4)."""
+
+    def test_large_climb_and_descent_respect_thrust_cap_without_windup_overshoot(
+        self,
+        params: Params,
+    ) -> None:
+        # Arrange
+        t_max_total = 4.0 * params.vehicle.t_max_per_motor
+
+        # Act: 20 m climb (z: 1 -> 21 m) and 15 m descent (z: 20 -> 5 m)
+        arch_up = run_sim(
+            params,
+            p_ref_fn=lambda _t: np.array([0.0, 0.0, 21.0]),
+            t_end=15.0,
+            initial_state=RigidBodyState.hover(p=(0.0, 0.0, 1.0)),
+            scenario="P0_4_climb_20m",
+        )
+        arch_dn = run_sim(
+            params,
+            p_ref_fn=lambda _t: np.array([0.0, 0.0, 5.0]),
+            t_end=15.0,
+            initial_state=RigidBodyState.hover(p=(0.0, 0.0, 20.0)),
+            scenario="P0_4_descent_15m",
+        )
+        climb_overshoot_m = float(np.max(arch_up.series["p"][:, 2]) - 21.0)
+        descent_undershoot_m = float(5.0 - np.min(arch_dn.series["p"][:, 2]))
+        max_thrust_cmd = float(np.max(arch_up.series["T_cmd"]))
+
+        # Assert (previously: 5.53 m climb overshoot, 45.2 N thrust, 1.45 m descent undershoot)
+        assert max_thrust_cmd <= t_max_total + 1e-6
+        assert climb_overshoot_m < 1.0
+        assert descent_undershoot_m < 0.5
+
+    def test_large_horizontal_step_and_strong_gust_prevent_tilt_clamp_windup(
+        self,
+        params: Params,
+    ) -> None:
+        # Arrange
+        p0 = np.array([0.0, 0.0, 1.0])
+
+        def strong_gust(t: float) -> np.ndarray:
+            if 1.0 <= t < 5.0:
+                return np.array([0.0, 0.7 * params.vehicle.hover_thrust, 0.0])
+            return np.zeros(3)
+
+        # Act: 50 m horizontal step & 0.7g sustained lateral gust (> tan(30 deg)*g)
+        arch_50 = run_sim(
+            params,
+            p_ref_fn=lambda _t: np.array([50.0, 0.0, 1.0]),
+            t_end=25.0,
+            initial_state=RigidBodyState.hover(p=p0),
+            scenario="P0_4_step_50m",
+        )
+        arch_gust = run_sim(
+            params,
+            p_ref_fn=lambda _t: p0,
+            t_end=20.0,
+            initial_state=RigidBodyState.hover(p=p0),
+            f_ext_fn=strong_gust,
+            scenario="P0_4_gust_0p7g",
+        )
+        overshoot_50m_frac = float(np.max(arch_50.series["p"][:, 0]) - 50.0) / 50.0
+        min_y_after_gust = float(np.min(arch_gust.series["p"][:, 1]))
+
+        # Assert (previously: 36.3% overshoot on 50 m step, -17.5 m slingshot after 0.7g gust)
+        assert overshoot_50m_frac < 0.05
+        assert min_y_after_gust > -2.0

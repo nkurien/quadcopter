@@ -4,7 +4,9 @@ use quadpoc_core::attitude::{
     euler_to_quat, mat3_t_mul_vec3, quat_conj, quat_exp, quat_mul, quat_to_euler, quat_to_r,
     r_to_quat,
 };
-use quadpoc_core::controller::{quaternion_attitude_error, thrust_vector_to_attitude};
+use quadpoc_core::controller::{
+    quaternion_attitude_error, thrust_vector_to_attitude, CascadedController, StateEstimate,
+};
 use quadpoc_core::estimator::{
     accel_tilt_angles, MahonyEstimator, PositionVelocityKf, SensorMeasurement,
 };
@@ -417,4 +419,53 @@ fn fault_guards_handle_nan_zero_dt_subnormals_and_zero_kf_variance() {
     kf0.update_velocity([0.1, 0.2, 0.3]);
     assert!(kf0.p.iter().all(|v| v.is_finite()));
     assert!(kf0.v.iter().all(|v| v.is_finite()));
+}
+
+#[test]
+fn velocity_anti_windup_thrust_cap_and_pid_notify_fixes() {
+    // 1. PID notify_saturation does not double-count internal limits
+    let mut cfg = PidConfig::new(1.0);
+    cfg.ki = 10.0;
+    cfg.kb = 5.0;
+    cfg.u_min = Some(-1.0);
+    cfg.u_max = Some(1.0);
+    cfg.anti_windup = AntiWindupMode::Backcalc;
+    let mut pid = Pid::new(cfg);
+    let out = pid.step(3.0, 0.0, 0.1, None, 0.0);
+    let i_after = pid.state.integral;
+    pid.notify_saturation(true, Some(out.u));
+    pid.notify_saturation(true, Some(out.u));
+    assert!((pid.state.integral - i_after).abs() < 1e-6);
+
+    // 2. Clamp mode does not freeze axis when u_applied == u
+    let mut c_cfg = PidConfig::new(0.08);
+    c_cfg.ki = 0.20;
+    c_cfg.kb = 20.0;
+    c_cfg.anti_windup = AntiWindupMode::Clamp;
+    let mut pid_c = Pid::new(c_cfg);
+    let out_c = pid_c.step(1.0, 0.0, 0.001, None, 0.0);
+    let ic_before = pid_c.state.integral;
+    pid_c.notify_saturation(true, Some(out_c.u));
+    assert!((pid_c.state.integral - ic_before).abs() < 1e-6);
+
+    // 3. CascadedController caps thrust <= 4 * T_max and limits velocity integrator windup
+    let p = DEFAULT_PARAMS;
+    let t_max_total = 4.0 * p.vehicle.t_max_per_motor();
+    let mut ctrl = CascadedController::new(p, AntiWindupMode::Backcalc);
+    let est = StateEstimate::default();
+    for _ in 0..200 {
+        let (t_cmd, _) = ctrl.update_position(&est, [50.0, 0.0, 25.0], 0.0, p.rates.dt_position);
+        assert!(t_cmd <= t_max_total + 1e-4, "thrust exceeded cap: {t_cmd}");
+    }
+    // Without velocity anti-windup, z integral would grow to ~200 m/s^2; with it, stays bounded
+    assert!(
+        ctrl.velocity_pids[2].state.integral < 20.0,
+        "z velocity integral wound up: {}",
+        ctrl.velocity_pids[2].state.integral
+    );
+    assert!(
+        ctrl.velocity_pids[0].state.integral < 20.0,
+        "x velocity integral wound up: {}",
+        ctrl.velocity_pids[0].state.integral
+    );
 }

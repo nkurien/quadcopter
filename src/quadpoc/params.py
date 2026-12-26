@@ -108,6 +108,7 @@ class AttitudeGains:
 class VelocityGains:
     kp: tuple[float, float, float]
     ki: tuple[float, float, float]
+    kb: tuple[float, float, float] = (2.0, 2.0, 4.0)
 
 
 @dataclass(frozen=True)
@@ -299,6 +300,7 @@ def load_params(path: Path | str | None = None) -> Params:
         velocity=VelocityGains(
             kp=_vec3(g["velocity"]["kp"], "gains.velocity.kp"),
             ki=_vec3(g["velocity"]["ki"], "gains.velocity.ki"),
+            kb=_vec3(g["velocity"].get("kb", [2.0, 2.0, 4.0]), "gains.velocity.kb"),
         ),
         position=PositionGains(
             kp=_vec3(g["position"]["kp"], "gains.position.kp"),
