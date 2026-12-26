@@ -103,6 +103,8 @@ pub struct EstimatorParams {
     pub mahony_accel_gate: f32,
     pub pos_kf_accel_std: f32,
     pub pos_aiding_jerk_std: f32,
+    pub pos_aiding_timeout_s: f32,
+    pub pos_aiding_decay_tau_s: f32,
     pub pos_noise_std: f32,
     pub vel_noise_std: f32,
 }
@@ -163,6 +165,8 @@ pub const DEFAULT_PARAMS: Params = Params {
         mahony_accel_gate: 0.25_f32,
         pos_kf_accel_std: 0.5_f32,
         pos_aiding_jerk_std: 1.5_f32,
+        pos_aiding_timeout_s: 0.05_f32,
+        pos_aiding_decay_tau_s: 0.2_f32,
         pos_noise_std: 0.01_f32,
         vel_noise_std: 0.02_f32,
     },

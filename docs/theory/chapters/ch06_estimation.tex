@@ -68,6 +68,7 @@ Mahony gains & $k_P,\,k_I$ & \SI{2.0}{s^{-1}}, \SI{1.0}{s^{-2}} & $\omega_n=\SI{
 Mahony accel gate & & $0.25$ & $|\lVert\vect f_m\rVert-g|/g$ threshold \\
 KF accel-angle density & $\sigma_{c,\mathrm{acc}}$ & $0.010\ \mathrm{rad/\sqrt{Hz}}$ & $\sigma_{\mathrm{acc}}=\sigma_{c,\mathrm{acc}}/\sqrt{\Delta t}$ ($\omega_c\approx\SI{0.8}{rad/s}$) \\
 KF initial covariance & $P_{0,\theta},\,P_{0,b}$ & $10^{-3}\ \mathrm{rad^2},\ 10^{-3}\ \mathrm{(rad/s)^2}$ & avoids startup kick \\
+Position-aiding dropout & $T_{\mathrm{drop}},\,\tau_{\mathrm{decay}}$ & \SI{0.05}{s}, \SI{0.20}{s} & decay stale $\hat{\vect a}_{\mathrm{ext}}\to\vect 0$ \\
 \bottomrule
 \end{tabular}
 \end{table}

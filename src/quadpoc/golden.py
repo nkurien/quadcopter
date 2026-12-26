@@ -534,6 +534,8 @@ pub struct EstimatorParams {{
     pub mahony_accel_gate: f32,
     pub pos_kf_accel_std: f32,
     pub pos_aiding_jerk_std: f32,
+    pub pos_aiding_timeout_s: f32,
+    pub pos_aiding_decay_tau_s: f32,
     pub pos_noise_std: f32,
     pub vel_noise_std: f32,
 }}
@@ -594,6 +596,8 @@ pub const DEFAULT_PARAMS: Params = Params {{
         mahony_accel_gate: {_f32_lit(e.mahony_accel_gate)},
         pos_kf_accel_std: {_f32_lit(e.pos_kf_accel_std)},
         pos_aiding_jerk_std: {_f32_lit(e.pos_aiding_jerk_std)},
+        pos_aiding_timeout_s: {_f32_lit(e.pos_aiding_timeout_s)},
+        pos_aiding_decay_tau_s: {_f32_lit(e.pos_aiding_decay_tau_s)},
         pos_noise_std: {_f32_lit(s.pos_noise_std)},
         vel_noise_std: {_f32_lit(s.vel_noise_std)},
     }},
@@ -694,6 +698,8 @@ struct EstimatorParams {{
     float mahony_accel_gate;
     float pos_kf_accel_std;
     float pos_aiding_jerk_std;
+    float pos_aiding_timeout_s;
+    float pos_aiding_decay_tau_s;
     float pos_noise_std;
     float vel_noise_std;
 }};
@@ -750,6 +756,8 @@ constexpr Params kDefaultParams{{
         {_cpp_f32_lit(e.mahony_accel_gate)},
         {_cpp_f32_lit(e.pos_kf_accel_std)},
         {_cpp_f32_lit(e.pos_aiding_jerk_std)},
+        {_cpp_f32_lit(e.pos_aiding_timeout_s)},
+        {_cpp_f32_lit(e.pos_aiding_decay_tau_s)},
         {_cpp_f32_lit(s.pos_noise_std)},
         {_cpp_f32_lit(s.vel_noise_std)},
     }},

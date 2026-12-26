@@ -60,6 +60,8 @@ estimator:
   kf_p0_bias: 1.0e-3                 # (rad/s)^2 initial gyro-bias variance
   pos_kf_accel_std: 0.50             # m/s^2 world-frame accel process std
   pos_aiding_jerk_std: 1.5           # m/s^3 kinematic accel-aiding process std
+  pos_aiding_timeout_s: 0.05         # s without pos update before a_ext decays
+  pos_aiding_decay_tau_s: 0.20       # s decay time constant for stale a_ext during dropout
 
 # Milestone M0 single-axis benchmark configurations (ch07_control.tex)
 one_axis:

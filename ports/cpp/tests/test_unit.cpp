@@ -233,6 +233,29 @@ void test_velocity_kf_and_accel_tilt() {
     check(std::fabs(tilt.second - theta_true) < 1e-5f, "accel_tilt pitch");
 }
 
+void test_mahony_position_dropout_recovery() {
+    const auto& p = quadpoc::kDefaultParams;
+    quadpoc::MahonyEstimator est(p, true);
+    est.reset({0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f, 0.0f});
+    for (int k = 0; k < 100; ++k) {
+        const float t = static_cast<float>(k) * 0.01f;
+        est.accel_tracker.update({0.5f * 3.0f * t * t, 0.0f, 0.0f}, t, 0.01f);
+    }
+    check(est.accel_tracker.accel()[0] > 2.0f, "tracker learns accel before dropout");
+
+    quadpoc::StateEstimate last{};
+    for (int k = 0; k < 4000; ++k) {
+        quadpoc::SensorMeasurement meas{};
+        meas.t = 1.0f + static_cast<float>(k) * 0.001f;
+        meas.accel = {0.0f, 0.0f, p.vehicle.gravity};
+        meas.yaw = 0.0f;
+        last = est.update(meas, 0.001f);
+    }
+    const float pitch_deg = std::fabs(quadpoc::quat_to_euler(last.q)[1]) * (180.0f / quadpoc::kPi);
+    check(std::fabs(est.accel_tracker.accel()[0]) < 0.05f, "stale accel decays on dropout");
+    check(pitch_deg < 1.0f, "mahony attitude recovers after pos dropout");
+}
+
 }  // namespace
 
 int main() {
@@ -242,6 +265,7 @@ int main() {
     test_pid_d_term_d_filter_and_anti_windup_modes();
     test_shortest_path_and_thrust_vector_controls();
     test_velocity_kf_and_accel_tilt();
-    std::printf("C++ unit tests: 6/6 passed\n");
+    test_mahony_position_dropout_recovery();
+    std::printf("C++ unit tests: 7/7 passed\n");
     return 0;
 }

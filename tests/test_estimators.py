@@ -18,8 +18,8 @@ from quadpoc.estimator import (
     PositionVelocityKF,
 )
 from quadpoc.params import Params
-from quadpoc.sensors import SensorMeasurement
-from quadpoc.sim import run_scenario_s5
+from quadpoc.sensors import SensorMeasurement, SensorSuite
+from quadpoc.sim import run_scenario_s5, run_sim
 
 
 class TestComplementaryFilterAnalytic:
@@ -331,3 +331,138 @@ class TestAcceptanceScenarioS5:
         assert arch.series["q_hat"].shape[1] == 4
         with pytest.raises(ValueError, match="Unsupported estimator_kind"):
             run_scenario_s5(params, estimator_kind="unknown", t_end=0.1)
+
+
+class _DropoutSensorSuite(SensorSuite):
+    """SensorSuite wrapper that drops external position measurements in [dropout_t, resume_t)."""
+
+    def __init__(
+        self,
+        params: Params,
+        *,
+        dropout_t: float,
+        resume_t: float = math.inf,
+        **kwargs,
+    ) -> None:
+        super().__init__(params, **kwargs)
+        self.dropout_t = float(dropout_t)
+        self.resume_t = float(resume_t)
+
+    def sample(self, state, v_dot, dt, *, t=0.0, include_pos=False, include_vel=False):
+        pos_available = (t < self.dropout_t) or (t >= self.resume_t)
+        return super().sample(
+            state,
+            v_dot,
+            dt,
+            t=t,
+            include_pos=include_pos and pos_available,
+            include_vel=include_vel,
+        )
+
+
+class TestPositionAidingDropout:
+    """Position-aiding dropout must decay stale manoeuvre acceleration rather than freezing."""
+
+    @pytest.mark.parametrize("estimator_kind", ["mahony", "kf"])
+    def test_stale_accel_decays_and_attitude_recovers_in_hover(
+        self,
+        params: Params,
+        estimator_kind: str,
+    ) -> None:
+        # Arrange: learn 3 m/s^2 acceleration, then hover stationary with pos=None
+        est = (
+            MahonyEstimator(params)
+            if estimator_kind == "mahony"
+            else ComplementaryKFEstimator(params)
+        )
+        est.reset(RigidBodyState.hover())
+        for k in range(100):
+            t = k * 0.01
+            est.accel_tracker.update(np.array([0.5 * 3.0 * t * t, 0.0, 0.0]), t, 0.01)
+        assert float(est.accel_tracker.accel[0]) > 2.0
+
+        # Act: 6 s of stationary hover without position updates (~5 filter time constants)
+        out = None
+        for k in range(6000):
+            out = est.update(
+                SensorMeasurement(
+                    t=1.0 + k * 0.001,
+                    gyro=np.zeros(3),
+                    accel=np.array([0.0, 0.0, params.vehicle.gravity]),
+                    yaw=0.0,
+                    pos=None,
+                ),
+                0.001,
+            )
+
+        # Assert: stale acceleration decayed and attitude stayed level (< 1 deg vs 17.5 deg bug)
+        assert out is not None
+        assert abs(float(est.accel_tracker.accel[0])) < 0.05
+        assert abs(math.degrees(float(quat_to_euler(out.q)[1]))) < 1.0
+
+    @pytest.mark.parametrize("seed", [1, 3])
+    def test_mahony_permanent_dropout_during_5m_step_does_not_flip(
+        self,
+        params: Params,
+        seed: int,
+    ) -> None:
+        # Arrange: cut position measurements 0.3 s into a 5 m step (previously flipped > 100 deg)
+        p0 = np.array([0.0, 0.0, 1.0])
+        p_target = np.array([5.0, 0.0, 1.0])
+        sensors = _DropoutSensorSuite(params, dropout_t=0.3, seed=seed)
+
+        # Act
+        arch = run_sim(
+            params,
+            p_ref_fn=lambda _t: p_target,
+            t_end=4.0,
+            initial_state=RigidBodyState.hover(p=p0),
+            sensors=sensors,
+            estimator=MahonyEstimator(params),
+            seed=seed,
+            scenario="P0_2_dropout_mahony",
+        )
+        e_true = np.degrees([quat_to_euler(q)[:2] for q in arch.series["q"]])
+        e_hat = np.degrees([quat_to_euler(q)[:2] for q in arch.series["q_hat"]])
+
+        # Assert: stays upright (no flip/crash) with bounded estimation error
+        assert float(np.max(np.abs(e_true))) < 35.0
+        assert float(np.max(np.abs(e_hat - e_true))) < 30.0
+
+    @pytest.mark.parametrize("estimator_kind", ["mahony", "kf"])
+    @pytest.mark.parametrize("seed", [1, 3])
+    def test_temporary_dropout_and_reconnect_during_5m_step_recovers(
+        self,
+        params: Params,
+        estimator_kind: str,
+        seed: int,
+    ) -> None:
+        # Arrange: 1 s position dropout [0.3, 1.3) s during a 5 m step, then reconnect
+        p0 = np.array([0.0, 0.0, 1.0])
+        p_target = np.array([5.0, 0.0, 1.0])
+        sensors = _DropoutSensorSuite(params, dropout_t=0.3, resume_t=1.3, seed=seed)
+        est = (
+            MahonyEstimator(params)
+            if estimator_kind == "mahony"
+            else ComplementaryKFEstimator(params)
+        )
+
+        # Act
+        arch = run_sim(
+            params,
+            p_ref_fn=lambda _t: p_target,
+            t_end=6.0,
+            initial_state=RigidBodyState.hover(p=p0),
+            sensors=sensors,
+            estimator=est,
+            seed=seed,
+            scenario=f"P0_2_window_dropout_{estimator_kind}",
+        )
+        t = arch.series["t"]
+        e_true = np.degrees([quat_to_euler(q)[:2] for q in arch.series["q"]])
+        e_hat = np.degrees([quat_to_euler(q)[:2] for q in arch.series["q_hat"]])
+        late_err_deg = float(np.max(np.abs((e_hat - e_true)[t >= 4.0])))
+
+        # Assert: survives dropout + reconnect without flip or reconnect spike
+        assert float(np.max(np.abs(e_true))) < 55.0
+        assert late_err_deg < 6.0

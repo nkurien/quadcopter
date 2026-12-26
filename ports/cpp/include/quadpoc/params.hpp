@@ -72,6 +72,8 @@ struct EstimatorParams {
     float mahony_accel_gate;
     float pos_kf_accel_std;
     float pos_aiding_jerk_std;
+    float pos_aiding_timeout_s;
+    float pos_aiding_decay_tau_s;
     float pos_noise_std;
     float vel_noise_std;
 };
@@ -128,6 +130,8 @@ constexpr Params kDefaultParams{
         0.25f,
         0.5f,
         1.5f,
+        0.05f,
+        0.2f,
         0.01f,
         0.02f,
     },

@@ -131,19 +131,27 @@ impl PositionVelocityKf {
 pub struct KinematicAccelTracker {
     pub r_pos: f32,
     pub jerk_var: f32,
+    pub timeout_s: f32,
+    pub decay_tau_s: f32,
     pub x: [[f32; 3]; 3],
     pub cov: [[[f32; 3]; 3]; 3],
     pub last_t: Option<f32>,
+    pub time_since_update: f32,
+    pub has_sample: bool,
 }
 
 impl KinematicAccelTracker {
-    pub fn new(pos_std: f32, jerk_std: f32) -> Self {
+    pub fn new(pos_std: f32, jerk_std: f32, timeout_s: f32, decay_tau_s: f32) -> Self {
         let mut s = Self {
             r_pos: pos_std * pos_std,
             jerk_var: jerk_std * jerk_std,
+            timeout_s,
+            decay_tau_s,
             x: [[0.0; 3]; 3],
             cov: [[[0.0; 3]; 3]; 3],
             last_t: None,
+            time_since_update: 0.0,
+            has_sample: false,
         };
         s.reset([0.0; 3], [0.0; 3]);
         s
@@ -157,6 +165,8 @@ impl KinematicAccelTracker {
         }
         self.cov = [[[0.01, 0.0, 0.0], [0.0, 0.1, 0.0], [0.0, 0.0, 1.0]]; 3];
         self.last_t = None;
+        self.time_since_update = 0.0;
+        self.has_sample = false;
     }
 
     #[inline]
@@ -164,12 +174,44 @@ impl KinematicAccelTracker {
         [self.x[0][2], self.x[1][2], self.x[2][2]]
     }
 
+    /// Decay stale manoeuvre acceleration toward zero during position dropout.
+    pub fn decay(&mut self, dt: f32) {
+        if !self.has_sample || dt <= 0.0 {
+            return;
+        }
+        self.time_since_update += dt;
+        if self.time_since_update > self.timeout_s {
+            if self.decay_tau_s > 0.0 {
+                let scale = 1.0 / (1.0 + dt / self.decay_tau_s);
+                for axis in &mut self.x {
+                    axis[2] *= scale;
+                }
+            } else {
+                for axis in &mut self.x {
+                    axis[2] = 0.0;
+                }
+            }
+        }
+    }
+
     pub fn update(&mut self, pos_meas: Vec3, t: f32, default_dt: f32) -> Vec3 {
+        if self.has_sample && self.time_since_update > self.timeout_s {
+            for (i, &z_i) in pos_meas.iter().enumerate() {
+                self.x[i][0] = z_i;
+                self.x[i][2] = 0.0;
+            }
+            self.cov = [[[0.01, 0.0, 0.0], [0.0, 0.1, 0.0], [0.0, 0.0, 1.0]]; 3];
+            self.last_t = Some(t);
+            self.time_since_update = 0.0;
+            return self.accel();
+        }
         let dt = match self.last_t {
             Some(prev) if t > prev => t - prev,
             _ => default_dt,
         };
         self.last_t = Some(t);
+        self.time_since_update = 0.0;
+        self.has_sample = true;
         let half_dt2 = 0.5 * dt * dt;
         let f_mat = [[1.0, dt, half_dt2], [0.0, 1.0, dt], [0.0, 0.0, 1.0]];
         let q_diag = [1e-6_f32, 1e-4_f32, self.jerk_var * dt];
@@ -238,7 +280,12 @@ impl MahonyEstimator {
             use_pos_aiding,
             q: [1.0, 0.0, 0.0, 0.0],
             bias: [0.0; 3],
-            accel_tracker: KinematicAccelTracker::new(ep.pos_noise_std, ep.pos_aiding_jerk_std),
+            accel_tracker: KinematicAccelTracker::new(
+                ep.pos_noise_std,
+                ep.pos_aiding_jerk_std,
+                ep.pos_aiding_timeout_s,
+                ep.pos_aiding_decay_tau_s,
+            ),
             pos_kf: PositionVelocityKf::new(
                 ep.pos_kf_accel_std,
                 ep.pos_noise_std,
@@ -263,6 +310,8 @@ impl MahonyEstimator {
             if let Some(pos) = meas.pos {
                 self.accel_tracker
                     .update(pos, meas.t, self.params.rates.dt_position);
+            } else {
+                self.accel_tracker.decay(dt);
             }
         }
         let a_ext = if self.use_pos_aiding {

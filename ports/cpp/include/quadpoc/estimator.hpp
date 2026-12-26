@@ -120,12 +120,24 @@ class KinematicAccelTracker {
 public:
     float r_pos{0.0f};
     float jerk_var{0.0f};
+    float timeout_s{0.05f};
+    float decay_tau_s{0.20f};
     std::array<Vec3, 3> x{};
     std::array<Mat3, 3> cov{};
     std::optional<float> last_t{};
+    float time_since_update{0.0f};
+    bool has_sample{false};
 
-    KinematicAccelTracker(float pos_std, float jerk_std) noexcept
-        : r_pos(pos_std * pos_std), jerk_var(jerk_std * jerk_std) {
+    KinematicAccelTracker(
+        float pos_std,
+        float jerk_std,
+        float timeout = 0.05f,
+        float decay_tau = 0.20f
+    ) noexcept
+        : r_pos(pos_std * pos_std),
+          jerk_var(jerk_std * jerk_std),
+          timeout_s(timeout),
+          decay_tau_s(decay_tau) {
         reset({0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f});
     }
 
@@ -135,13 +147,46 @@ public:
             cov[i] = {{{0.01f, 0.0f, 0.0f}, {0.0f, 0.1f, 0.0f}, {0.0f, 0.0f, 1.0f}}};
         }
         last_t = std::nullopt;
+        time_since_update = 0.0f;
+        has_sample = false;
     }
 
     Vec3 accel() const noexcept { return {x[0][2], x[1][2], x[2][2]}; }
 
+    void decay(float dt) noexcept {
+        if (!has_sample || dt <= 0.0f) {
+            return;
+        }
+        time_since_update += dt;
+        if (time_since_update > timeout_s) {
+            if (decay_tau_s > 0.0f) {
+                const float scale = 1.0f / (1.0f + dt / decay_tau_s);
+                for (std::size_t i = 0; i < 3; ++i) {
+                    x[i][2] *= scale;
+                }
+            } else {
+                for (std::size_t i = 0; i < 3; ++i) {
+                    x[i][2] = 0.0f;
+                }
+            }
+        }
+    }
+
     Vec3 update(const Vec3& pos_meas, float t, float default_dt) noexcept {
+        if (has_sample && time_since_update > timeout_s) {
+            for (std::size_t i = 0; i < 3; ++i) {
+                x[i][0] = pos_meas[i];
+                x[i][2] = 0.0f;
+                cov[i] = {{{0.01f, 0.0f, 0.0f}, {0.0f, 0.1f, 0.0f}, {0.0f, 0.0f, 1.0f}}};
+            }
+            last_t = t;
+            time_since_update = 0.0f;
+            return accel();
+        }
         const float dt = (last_t.has_value() && t > *last_t) ? (t - *last_t) : default_dt;
         last_t = t;
+        time_since_update = 0.0f;
+        has_sample = true;
         const float half_dt2 = 0.5f * dt * dt;
         const Mat3 f_mat{{{1.0f, dt, half_dt2}, {0.0f, 1.0f, dt}, {0.0f, 0.0f, 1.0f}}};
         const Vec3 q_diag{1e-6f, 1e-4f, jerk_var * dt};
@@ -201,7 +246,12 @@ public:
     explicit MahonyEstimator(const Params& p, bool pos_aiding = true) noexcept
         : params(p),
           use_pos_aiding(pos_aiding),
-          accel_tracker(p.estimator.pos_noise_std, p.estimator.pos_aiding_jerk_std),
+          accel_tracker(
+              p.estimator.pos_noise_std,
+              p.estimator.pos_aiding_jerk_std,
+              p.estimator.pos_aiding_timeout_s,
+              p.estimator.pos_aiding_decay_tau_s
+          ),
           pos_kf(
               p.estimator.pos_kf_accel_std,
               p.estimator.pos_noise_std,
@@ -220,8 +270,12 @@ public:
         const EstimatorParams& ep = params.estimator;
         const Mat3 r_hat = quat_to_r(q);
 
-        if (use_pos_aiding && meas.pos.has_value()) {
-            accel_tracker.update(*meas.pos, meas.t, params.rates.dt_position);
+        if (use_pos_aiding) {
+            if (meas.pos.has_value()) {
+                accel_tracker.update(*meas.pos, meas.t, params.rates.dt_position);
+            } else {
+                accel_tracker.decay(dt);
+            }
         }
         const Vec3 a_ext = use_pos_aiding ? accel_tracker.accel() : Vec3{0.0f, 0.0f, 0.0f};
 

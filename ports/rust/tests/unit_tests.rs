@@ -5,7 +5,9 @@ use quadpoc_core::attitude::{
     r_to_quat,
 };
 use quadpoc_core::controller::{quaternion_attitude_error, thrust_vector_to_attitude};
-use quadpoc_core::estimator::{accel_tilt_angles, PositionVelocityKf};
+use quadpoc_core::estimator::{
+    accel_tilt_angles, MahonyEstimator, PositionVelocityKf, SensorMeasurement,
+};
 use quadpoc_core::math::{asinf, atan2f, cosf, fabsf, hypotf, sinf, sqrtf, tanf};
 use quadpoc_core::mixer::{mix, thrusts_to_wrench};
 use quadpoc_core::params::DEFAULT_PARAMS;
@@ -280,4 +282,53 @@ fn velocity_kf_and_accel_tilt_angles_work() {
     let (phi_rec, theta_rec) = accel_tilt_angles(f_body);
     assert!((phi_rec - phi_true).abs() < 1e-5);
     assert!((theta_rec - theta_true).abs() < 1e-5);
+}
+
+#[test]
+fn mahony_decays_a_ext_on_position_dropout() {
+    let p = DEFAULT_PARAMS;
+    let mut est = MahonyEstimator::new(p, true);
+    est.reset([0.0; 3], [0.0; 3], [1.0, 0.0, 0.0, 0.0]);
+    for k in 0..100 {
+        let t = (k as f32) * 0.01;
+        est.accel_tracker
+            .update([0.5 * 3.0 * t * t, 0.0, 0.0], t, 0.01);
+    }
+    assert!(est.accel_tracker.accel()[0] > 2.0);
+
+    // 4 s stationary hover with position dropped out
+    let mut last = est.update(
+        &SensorMeasurement {
+            t: 1.0,
+            gyro: [0.0; 3],
+            accel: [0.0, 0.0, p.vehicle.gravity],
+            yaw: Some(0.0),
+            pos: None,
+            vel: None,
+        },
+        0.001,
+    );
+    for k in 1..4000 {
+        last = est.update(
+            &SensorMeasurement {
+                t: 1.0 + (k as f32) * 0.001,
+                gyro: [0.0; 3],
+                accel: [0.0, 0.0, p.vehicle.gravity],
+                yaw: Some(0.0),
+                pos: None,
+                vel: None,
+            },
+            0.001,
+        );
+    }
+    let pitch_deg = quat_to_euler(last.q)[1].to_degrees().abs();
+    assert!(
+        est.accel_tracker.accel()[0].abs() < 0.05,
+        "stale accel not decayed: {}",
+        est.accel_tracker.accel()[0]
+    );
+    assert!(
+        pitch_deg < 1.0,
+        "attitude corrupted after pos dropout: {pitch_deg} deg"
+    );
 }

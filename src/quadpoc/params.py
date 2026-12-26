@@ -177,6 +177,8 @@ class EstimatorParams:
     kf_p0_bias: float
     pos_kf_accel_std: float
     pos_aiding_jerk_std: float
+    pos_aiding_timeout_s: float
+    pos_aiding_decay_tau_s: float
 
 
 @dataclass(frozen=True)
@@ -336,6 +338,8 @@ def load_params(path: Path | str | None = None) -> Params:
         kf_p0_bias=float(e["kf_p0_bias"]),
         pos_kf_accel_std=float(e["pos_kf_accel_std"]),
         pos_aiding_jerk_std=float(e["pos_aiding_jerk_std"]),
+        pos_aiding_timeout_s=float(e["pos_aiding_timeout_s"]),
+        pos_aiding_decay_tau_s=float(e["pos_aiding_decay_tau_s"]),
     )
 
     oa = raw["one_axis"]

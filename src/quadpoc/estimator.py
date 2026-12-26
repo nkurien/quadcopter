@@ -257,12 +257,23 @@ class KinematicAccelTracker:
     acceleration from gravity (ch06_estimation.tex, ch12_validation.tex).
     """
 
-    def __init__(self, *, pos_std: float, jerk_std: float) -> None:
+    def __init__(
+        self,
+        *,
+        pos_std: float,
+        jerk_std: float,
+        timeout_s: float = 0.05,
+        decay_tau_s: float = 0.20,
+    ) -> None:
         self.r_pos = float(pos_std) ** 2
         self.jerk_var = float(jerk_std) ** 2
+        self.timeout_s = float(timeout_s)
+        self.decay_tau_s = float(decay_tau_s)
         self.x = np.zeros((3, 3), dtype=np.float64)
         self.P = np.repeat(np.diag([0.01, 0.1, 1.0])[None, :, :], 3, axis=0)
         self._last_t: float | None = None
+        self._time_since_update: float = 0.0
+        self._has_sample: bool = False
 
     @property
     def accel(self) -> np.ndarray:
@@ -277,11 +288,37 @@ class KinematicAccelTracker:
             self.x[:, 1] = np.asarray(v0, dtype=np.float64)
         self.P = np.repeat(np.diag([0.01, 0.1, 1.0])[None, :, :], 3, axis=0)
         self._last_t = None
+        self._time_since_update = 0.0
+        self._has_sample = False
+
+    def decay(self, dt: float) -> None:
+        """Decay stale acceleration estimate toward zero during position dropout."""
+        if not self._has_sample or dt <= 0.0:
+            return
+        self._time_since_update += float(dt)
+        if self._time_since_update > self.timeout_s:
+            if self.decay_tau_s > 0.0:
+                scale = 1.0 / (1.0 + float(dt) / self.decay_tau_s)
+                self.x[:, 2] *= scale
+            else:
+                self.x[:, 2] = 0.0
 
     def update(self, pos_meas: np.ndarray, t: float, default_dt: float) -> np.ndarray:
         """Update kinematic state with a new world-frame position sample."""
+        z = np.asarray(pos_meas, dtype=np.float64)
+        if self._has_sample and self._time_since_update > self.timeout_s:
+            # Re-anchor tracker after dropout so a large elapsed dt does not spike accel
+            self.x[:, 0] = z
+            self.x[:, 2] = 0.0
+            self.P = np.repeat(np.diag([0.01, 0.1, 1.0])[None, :, :], 3, axis=0)
+            self._last_t = float(t)
+            self._time_since_update = 0.0
+            return self.accel
+
         dt = default_dt if self._last_t is None or t <= self._last_t else (t - self._last_t)
         self._last_t = float(t)
+        self._time_since_update = 0.0
+        self._has_sample = True
         F = np.array(
             [
                 [1.0, dt, 0.5 * dt * dt],
@@ -291,7 +328,6 @@ class KinematicAccelTracker:
             dtype=np.float64,
         )
         Q = np.diag([1e-6, 1e-4, self.jerk_var * dt])
-        z = np.asarray(pos_meas, dtype=np.float64)
 
         for i in range(3):
             xp = F @ self.x[i]
@@ -382,6 +418,8 @@ class MahonyEstimator:
         self.accel_tracker = KinematicAccelTracker(
             pos_std=params.sensors.pos_noise_std,
             jerk_std=ep.pos_aiding_jerk_std,
+            timeout_s=ep.pos_aiding_timeout_s,
+            decay_tau_s=ep.pos_aiding_decay_tau_s,
         )
         self.pos_kf = PositionVelocityKF(
             accel_std=ep.pos_kf_accel_std,
@@ -405,8 +443,11 @@ class MahonyEstimator:
         g = self.params.vehicle.gravity
         R_hat = quat_to_R(self.q)
 
-        if self.use_pos_aiding and meas.pos is not None:
-            self.accel_tracker.update(meas.pos, meas.t, self.params.rates.dt_position)
+        if self.use_pos_aiding:
+            if meas.pos is not None:
+                self.accel_tracker.update(meas.pos, meas.t, self.params.rates.dt_position)
+            else:
+                self.accel_tracker.decay(dt)
         a_ext = self.accel_tracker.accel if self.use_pos_aiding else np.zeros(3, dtype=np.float64)
 
         # Specific-force alignment e = v_m x v_hat; reduces to eq:mahony when a_ext == 0
@@ -498,6 +539,8 @@ class ComplementaryKFEstimator:
         self.accel_tracker = KinematicAccelTracker(
             pos_std=sp.pos_noise_std,
             jerk_std=ep.pos_aiding_jerk_std,
+            timeout_s=ep.pos_aiding_timeout_s,
+            decay_tau_s=ep.pos_aiding_decay_tau_s,
         )
         self.pos_kf = PositionVelocityKF(
             accel_std=ep.pos_kf_accel_std,
@@ -526,8 +569,11 @@ class ComplementaryKFEstimator:
             self.pos_kf.reset(initial_state.p, initial_state.v)
 
     def update(self, meas: SensorMeasurement, dt: float) -> StateEstimate:
-        if self.use_pos_aiding and meas.pos is not None:
-            self.accel_tracker.update(meas.pos, meas.t, self.params.rates.dt_position)
+        if self.use_pos_aiding:
+            if meas.pos is not None:
+                self.accel_tracker.update(meas.pos, meas.t, self.params.rates.dt_position)
+            else:
+                self.accel_tracker.decay(dt)
         q_prev = euler_to_quat(self.roll_kf.angle, self.pitch_kf.angle, self.yaw)
         a_ext = self.accel_tracker.accel if self.use_pos_aiding else np.zeros(3, dtype=np.float64)
         f_grav = meas.accel - quat_to_R(q_prev).T @ a_ext
