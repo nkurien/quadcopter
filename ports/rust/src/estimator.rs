@@ -29,13 +29,38 @@ fn vec3_finite(v: Vec3) -> bool {
 }
 
 #[inline]
-fn meas_is_finite(meas: &SensorMeasurement) -> bool {
-    meas.t.is_finite()
-        && vec3_finite(meas.gyro)
-        && vec3_finite(meas.accel)
-        && meas.yaw.is_none_or(f32::is_finite)
-        && meas.pos.is_none_or(vec3_finite)
-        && meas.vel.is_none_or(vec3_finite)
+fn imu_is_finite(meas: &SensorMeasurement) -> bool {
+    meas.t.is_finite() && vec3_finite(meas.gyro) && vec3_finite(meas.accel)
+}
+
+#[inline]
+fn sanitize_aux(meas: &SensorMeasurement) -> (Option<f32>, Option<Vec3>, Option<Vec3>, u32) {
+    let mut aux_faults = 0_u32;
+    let yaw = match meas.yaw {
+        Some(y) if y.is_finite() => Some(y),
+        Some(_) => {
+            aux_faults += 1;
+            None
+        }
+        None => None,
+    };
+    let pos = match meas.pos {
+        Some(p) if vec3_finite(p) => Some(p),
+        Some(_) => {
+            aux_faults += 1;
+            None
+        }
+        None => None,
+    };
+    let vel = match meas.vel {
+        Some(v) if vec3_finite(v) => Some(v),
+        Some(_) => {
+            aux_faults += 1;
+            None
+        }
+        None => None,
+    };
+    (yaw, pos, vel, aux_faults)
 }
 
 /// Roll and pitch from body-frame specific force under static balance (eq:accangle).
@@ -170,6 +195,7 @@ pub struct KinematicAccelTracker {
     pub last_t: Option<f32>,
     pub time_since_update: f32,
     pub has_sample: bool,
+    pub position_lost: bool,
 }
 
 impl KinematicAccelTracker {
@@ -184,6 +210,7 @@ impl KinematicAccelTracker {
             last_t: None,
             time_since_update: 0.0,
             has_sample: false,
+            position_lost: false,
         };
         s.reset([0.0; 3], [0.0; 3]);
         s
@@ -199,6 +226,7 @@ impl KinematicAccelTracker {
         self.last_t = None;
         self.time_since_update = 0.0;
         self.has_sample = false;
+        self.position_lost = false;
     }
 
     #[inline]
@@ -213,6 +241,7 @@ impl KinematicAccelTracker {
         }
         self.time_since_update += dt;
         if self.time_since_update > self.timeout_s {
+            self.position_lost = true;
             if self.decay_tau_s > 0.0 {
                 let scale = 1.0 / (1.0 + dt / self.decay_tau_s);
                 for axis in &mut self.x {
@@ -235,18 +264,28 @@ impl KinematicAccelTracker {
             self.cov = [[[0.01, 0.0, 0.0], [0.0, 0.1, 0.0], [0.0, 0.0, 1.0]]; 3];
             self.last_t = Some(t);
             self.time_since_update = 0.0;
+            self.position_lost = false;
             return self.accel();
         }
-        let dt = match self.last_t {
-            Some(prev) if t > prev => t - prev,
-            _ => default_dt,
+        let dt = if !self.has_sample {
+            0.0
+        } else {
+            match self.last_t {
+                Some(prev) if t > prev => t - prev,
+                _ => default_dt,
+            }
         };
         self.last_t = Some(t);
         self.time_since_update = 0.0;
         self.has_sample = true;
+        self.position_lost = false;
         let half_dt2 = 0.5 * dt * dt;
         let f_mat = [[1.0, dt, half_dt2], [0.0, 1.0, dt], [0.0, 0.0, 1.0]];
-        let q_diag = [1e-6_f32, 1e-4_f32, self.jerk_var * dt];
+        let q_diag = if dt == 0.0 {
+            [0.0_f32, 0.0, 0.0]
+        } else {
+            [1e-6_f32, 1e-4_f32, self.jerk_var * dt]
+        };
 
         for (axis, &z_axis) in pos_meas.iter().enumerate() {
             let xa = self.x[axis];
@@ -312,6 +351,8 @@ pub struct MahonyEstimator {
     pub fault_active: bool,
     pub fault_latched: bool,
     pub fault_count: u32,
+    pub aux_fault_count: u32,
+    pub position_lost: bool,
 }
 
 impl MahonyEstimator {
@@ -338,6 +379,8 @@ impl MahonyEstimator {
             fault_active: false,
             fault_latched: false,
             fault_count: 0,
+            aux_fault_count: 0,
+            position_lost: false,
         }
     }
 
@@ -356,10 +399,12 @@ impl MahonyEstimator {
         self.fault_active = false;
         self.fault_latched = false;
         self.fault_count = 0;
+        self.aux_fault_count = 0;
+        self.position_lost = false;
     }
 
     pub fn update(&mut self, meas: &SensorMeasurement, dt: f32) -> StateEstimate {
-        if !dt.is_finite() || dt <= 0.0 || !meas_is_finite(meas) {
+        if !dt.is_finite() || dt <= 0.0 || !imu_is_finite(meas) {
             let dt_step = if dt.is_finite() && dt > 0.0 {
                 dt
             } else {
@@ -375,17 +420,21 @@ impl MahonyEstimator {
         }
         self.fault_active = false;
         self.fault_hold_s = 0.0;
+        let (yaw_meas_opt, pos_meas_opt, vel_meas_opt, aux_faults) = sanitize_aux(meas);
+        self.aux_fault_count = self.aux_fault_count.saturating_add(aux_faults);
+
         let g = self.params.vehicle.gravity;
         let ep = self.params.estimator;
         let r_hat = quat_to_r(self.q);
 
         if self.use_pos_aiding {
-            if let Some(pos) = meas.pos {
+            if let Some(pos) = pos_meas_opt {
                 self.accel_tracker
                     .update(pos, meas.t, self.params.rates.dt_position);
             } else {
                 self.accel_tracker.decay(dt);
             }
+            self.position_lost = self.accel_tracker.position_lost;
         }
         let a_ext = if self.use_pos_aiding {
             self.accel_tracker.accel()
@@ -424,7 +473,7 @@ impl MahonyEstimator {
 
         // External yaw error projected into body frame (orthogonal to gravity error)
         let mut yaw_err_body = [0.0_f32; 3];
-        if let Some(yaw_meas) = meas.yaw {
+        if let Some(yaw_meas) = yaw_meas_opt {
             if ep.mahony_yaw_kp > 0.0 {
                 let psi_hat = quat_to_euler(self.q)[2];
                 let yaw_err = wrap_angle(yaw_meas - psi_hat);
@@ -432,7 +481,7 @@ impl MahonyEstimator {
             }
         }
 
-        let has_yaw = meas.yaw.is_some();
+        let has_yaw = yaw_meas_opt.is_some();
         let mut omega_hat = [0.0_f32; 3];
         let mut omega_corr = [0.0_f32; 3];
         for i in 0..3 {
@@ -451,10 +500,10 @@ impl MahonyEstimator {
         let a_rot = mat3_mul_vec3(&r_new, meas.accel);
         let a_world = [a_rot[0], a_rot[1], a_rot[2] - g];
         self.pos_kf.predict(a_world, dt);
-        if let Some(pos) = meas.pos {
+        if let Some(pos) = pos_meas_opt {
             self.pos_kf.update_position(pos);
         }
-        if let Some(vel) = meas.vel {
+        if let Some(vel) = vel_meas_opt {
             self.pos_kf.update_velocity(vel);
         }
 

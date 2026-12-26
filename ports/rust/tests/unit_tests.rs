@@ -333,6 +333,25 @@ fn mahony_decays_a_ext_on_position_dropout() {
         pitch_deg < 1.0,
         "attitude corrupted after pos dropout: {pitch_deg} deg"
     );
+    assert!(
+        est.position_lost,
+        "position_lost flag must raise on dropout"
+    );
+    est.update(
+        &SensorMeasurement {
+            t: 5.0,
+            gyro: [0.0; 3],
+            accel: [0.0, 0.0, p.vehicle.gravity],
+            yaw: Some(0.0),
+            pos: Some([0.0; 3]),
+            vel: None,
+        },
+        0.001,
+    );
+    assert!(
+        !est.position_lost,
+        "position_lost flag must clear on valid pos"
+    );
 }
 
 #[test]
@@ -405,6 +424,32 @@ fn fault_guards_handle_nan_zero_dt_subnormals_and_zero_kf_variance() {
     let s_ok = est.update(&good_meas, 0.001);
     assert!(s_ok.q.iter().all(|v| v.is_finite()));
     assert!(!est.fault_active && est.fault_latched);
+
+    // 3b. NaN yaw/pos/vel does NOT freeze gyro integration; counts aux fault instead
+    est.reset([0.0, 0.0, 1.0], [0.0; 3], [1.0, 0.0, 0.0, 0.0]);
+    let mut s_yaw_nan = est.last_estimate;
+    for k in 0..50 {
+        s_yaw_nan = est.update(
+            &SensorMeasurement {
+                t: (k as f32) * 0.001,
+                gyro: [0.5, 0.0, 0.0],
+                accel: [0.0, 0.0, p.vehicle.gravity],
+                yaw: Some(f32::NAN),
+                pos: Some([f32::NAN, 0.0, 0.0]),
+                vel: Some([0.0, f32::NAN, 0.0]),
+            },
+            0.001,
+        );
+    }
+    assert!(
+        quat_to_euler(s_yaw_nan.q)[0] > 0.02,
+        "gyro must keep integrating despite NaN yaw"
+    );
+    assert!(
+        !est.fault_latched,
+        "NaN yaw must not trigger IMU fault latch"
+    );
+    assert!(est.aux_fault_count >= 50);
 
     // 4. Mixer: NaN input marks invalid without cutting motors to zero
     let m_bad = mix(f32::NAN, [0.0, f32::INFINITY, 0.0], &p.vehicle, true);

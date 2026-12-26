@@ -30,11 +30,8 @@ struct SensorMeasurement {
     std::optional<Vec3> vel{};
 };
 
-inline bool meas_is_finite(const SensorMeasurement& meas) noexcept {
-    return std::isfinite(meas.t) && vec3_is_finite(meas.gyro) && vec3_is_finite(meas.accel) &&
-           (!meas.yaw.has_value() || std::isfinite(*meas.yaw)) &&
-           (!meas.pos.has_value() || vec3_is_finite(*meas.pos)) &&
-           (!meas.vel.has_value() || vec3_is_finite(*meas.vel));
+inline bool imu_is_finite(const SensorMeasurement& meas) noexcept {
+    return std::isfinite(meas.t) && vec3_is_finite(meas.gyro) && vec3_is_finite(meas.accel);
 }
 
 inline std::pair<float, float> accel_tilt_angles(const Vec3& accel) noexcept {
@@ -156,6 +153,7 @@ public:
     std::optional<float> last_t{};
     float time_since_update{0.0f};
     bool has_sample{false};
+    bool position_lost{false};
 
     KinematicAccelTracker(
         float pos_std,
@@ -178,6 +176,7 @@ public:
         last_t = std::nullopt;
         time_since_update = 0.0f;
         has_sample = false;
+        position_lost = false;
     }
 
     Vec3 accel() const noexcept { return {x[0][2], x[1][2], x[2][2]}; }
@@ -188,6 +187,7 @@ public:
         }
         time_since_update += dt;
         if (time_since_update > timeout_s) {
+            position_lost = true;
             if (decay_tau_s > 0.0f) {
                 const float scale = 1.0f / (1.0f + dt / decay_tau_s);
                 for (std::size_t i = 0; i < 3; ++i) {
@@ -210,15 +210,19 @@ public:
             }
             last_t = t;
             time_since_update = 0.0f;
+            position_lost = false;
             return accel();
         }
-        const float dt = (last_t.has_value() && t > *last_t) ? (t - *last_t) : default_dt;
+        const float dt =
+            !has_sample ? 0.0f : ((last_t.has_value() && t > *last_t) ? (t - *last_t) : default_dt);
         last_t = t;
         time_since_update = 0.0f;
         has_sample = true;
+        position_lost = false;
         const float half_dt2 = 0.5f * dt * dt;
         const Mat3 f_mat{{{1.0f, dt, half_dt2}, {0.0f, 1.0f, dt}, {0.0f, 0.0f, 1.0f}}};
-        const Vec3 q_diag{1e-6f, 1e-4f, jerk_var * dt};
+        const Vec3 q_diag =
+            (dt == 0.0f) ? Vec3{0.0f, 0.0f, 0.0f} : Vec3{1e-6f, 1e-4f, jerk_var * dt};
 
         for (std::size_t axis = 0; axis < 3; ++axis) {
             const Vec3 xa = x[axis];
@@ -281,6 +285,8 @@ public:
     bool fault_active{false};
     bool fault_latched{false};
     std::uint32_t fault_count{0};
+    std::uint32_t aux_fault_count{0};
+    bool position_lost{false};
 
     explicit MahonyEstimator(const Params& p, bool pos_aiding = true) noexcept
         : params(p),
@@ -307,10 +313,12 @@ public:
         fault_active = false;
         fault_latched = false;
         fault_count = 0;
+        aux_fault_count = 0;
+        position_lost = false;
     }
 
     StateEstimate update(const SensorMeasurement& meas, float dt) noexcept {
-        if (!std::isfinite(dt) || dt <= 0.0f || !meas_is_finite(meas)) {
+        if (!std::isfinite(dt) || dt <= 0.0f || !imu_is_finite(meas)) {
             const float dt_step = (std::isfinite(dt) && dt > 0.0f) ? dt : params.rates.dt_imu;
             if (fault_count < 0xFFFFFFFFu) {
                 ++fault_count;
@@ -324,16 +332,40 @@ public:
         }
         fault_active = false;
         fault_hold_s = 0.0f;
+
+        std::optional<float> yaw_meas = meas.yaw;
+        if (yaw_meas.has_value() && !std::isfinite(*yaw_meas)) {
+            yaw_meas = std::nullopt;
+            if (aux_fault_count < 0xFFFFFFFFu) {
+                ++aux_fault_count;
+            }
+        }
+        std::optional<Vec3> pos_meas = meas.pos;
+        if (pos_meas.has_value() && !vec3_is_finite(*pos_meas)) {
+            pos_meas = std::nullopt;
+            if (aux_fault_count < 0xFFFFFFFFu) {
+                ++aux_fault_count;
+            }
+        }
+        std::optional<Vec3> vel_meas = meas.vel;
+        if (vel_meas.has_value() && !vec3_is_finite(*vel_meas)) {
+            vel_meas = std::nullopt;
+            if (aux_fault_count < 0xFFFFFFFFu) {
+                ++aux_fault_count;
+            }
+        }
+
         const float g = params.vehicle.gravity;
         const EstimatorParams& ep = params.estimator;
         const Mat3 r_hat = quat_to_r(q);
 
         if (use_pos_aiding) {
-            if (meas.pos.has_value()) {
-                accel_tracker.update(*meas.pos, meas.t, params.rates.dt_position);
+            if (pos_meas.has_value()) {
+                accel_tracker.update(*pos_meas, meas.t, params.rates.dt_position);
             } else {
                 accel_tracker.decay(dt);
             }
+            position_lost = accel_tracker.position_lost;
         }
         const Vec3 a_ext = use_pos_aiding ? accel_tracker.accel() : Vec3{0.0f, 0.0f, 0.0f};
 
@@ -365,13 +397,13 @@ public:
         }
 
         Vec3 yaw_err_body{0.0f, 0.0f, 0.0f};
-        if (meas.yaw.has_value() && ep.mahony_yaw_kp > 0.0f) {
+        if (yaw_meas.has_value() && ep.mahony_yaw_kp > 0.0f) {
             const float psi_hat = quat_to_euler(q)[2];
-            const float yaw_err = wrap_angle(*meas.yaw - psi_hat);
+            const float yaw_err = wrap_angle(*yaw_meas - psi_hat);
             yaw_err_body = mat3_t_mul_vec3(r_hat, Vec3{0.0f, 0.0f, yaw_err});
         }
 
-        const bool has_yaw = meas.yaw.has_value();
+        const bool has_yaw = yaw_meas.has_value();
         Vec3 omega_hat{};
         Vec3 omega_corr{};
         for (std::size_t i = 0; i < 3; ++i) {
@@ -389,11 +421,11 @@ public:
         const Vec3 a_rot = mat3_mul_vec3(r_new, meas.accel);
         const Vec3 a_world{a_rot[0], a_rot[1], a_rot[2] - g};
         pos_kf.predict(a_world, dt);
-        if (meas.pos.has_value()) {
-            pos_kf.update_position(*meas.pos);
+        if (pos_meas.has_value()) {
+            pos_kf.update_position(*pos_meas);
         }
-        if (meas.vel.has_value()) {
-            pos_kf.update_velocity(*meas.vel);
+        if (vel_meas.has_value()) {
+            pos_kf.update_velocity(*vel_meas);
         }
 
         last_estimate = StateEstimate{pos_kf.p, pos_kf.v, q, omega_hat};

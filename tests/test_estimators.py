@@ -399,6 +399,20 @@ class TestPositionAidingDropout:
         assert out is not None
         assert abs(float(est.accel_tracker.accel[0])) < 0.05
         assert abs(math.degrees(float(quat_to_euler(out.q)[1]))) < 1.0
+        assert est.position_lost
+
+        # Valid position returns -> clears position_lost flag
+        est.update(
+            SensorMeasurement(
+                t=7.0,
+                gyro=np.zeros(3),
+                accel=np.array([0.0, 0.0, params.vehicle.gravity]),
+                yaw=0.0,
+                pos=np.zeros(3),
+            ),
+            0.001,
+        )
+        assert not est.position_lost
 
     @pytest.mark.parametrize("seed", [1, 3])
     def test_mahony_permanent_dropout_during_5m_step_does_not_flip(
@@ -546,3 +560,71 @@ class TestEstimatorFaultHandling:
         assert np.all(np.isfinite(kf.p))
         assert np.all(np.isfinite(kf.v))
         assert np.all(np.isfinite(kf.P))
+
+    @pytest.mark.parametrize("estimator_kind", ["mahony", "kf"])
+    def test_nan_yaw_during_5m_step_does_not_freeze_imu_or_flip(
+        self,
+        params: Params,
+        estimator_kind: str,
+    ) -> None:
+        # Arrange: inject 1 s of NaN yaw mid-step; gyro & accel remain valid
+        class _NanYawSensors(SensorSuite):
+            def sample(self, state, v_dot, dt, *, t=0.0, include_pos=False, include_vel=False):
+                m = super().sample(
+                    state,
+                    v_dot,
+                    dt,
+                    t=t,
+                    include_pos=include_pos,
+                    include_vel=include_vel,
+                )
+                if 0.3 <= t < 1.3:
+                    return SensorMeasurement(
+                        t=m.t,
+                        gyro=m.gyro,
+                        accel=m.accel,
+                        yaw=float("nan"),
+                        pos=m.pos,
+                        vel=m.vel,
+                    )
+                return m
+
+        p0 = np.array([0.0, 0.0, 1.0])
+        p_target = np.array([5.0, 0.0, 1.0])
+        est = (
+            MahonyEstimator(params)
+            if estimator_kind == "mahony"
+            else ComplementaryKFEstimator(params)
+        )
+
+        # Act
+        arch = run_sim(
+            params,
+            p_ref_fn=lambda _t: p_target,
+            t_end=4.0,
+            initial_state=RigidBodyState.hover(p=p0),
+            sensors=_NanYawSensors(params, seed=1),
+            estimator=est,
+            seed=1,
+            scenario=f"P0_3_nan_yaw_{estimator_kind}",
+        )
+        e_true = np.degrees([quat_to_euler(q)[:2] for q in arch.series["q"]])
+
+        # Assert: never freezes estimator or flips (previously 147 deg flip!)
+        assert float(np.max(np.abs(e_true))) < 40.0
+        assert est.aux_fault_count >= 900
+        assert not est.fault_latched
+
+    def test_kinematic_accel_tracker_does_not_predict_forward_on_first_sample(self) -> None:
+        # Arrange: non-zero initial velocity; first sample at t=0 must NOT project forward by dt
+        from quadpoc.estimator import KinematicAccelTracker
+
+        tracker = KinematicAccelTracker(pos_std=0.01, jerk_std=1.5)
+        tracker.reset(p0=np.array([1.0, 0.0, 0.0]), v0=np.array([5.0, 0.0, 0.0]))
+
+        # Act: first sample at t=0 matches p0=[1, 0, 0] exactly
+        accel = tracker.update(np.array([1.0, 0.0, 0.0]), t=0.0, default_dt=0.01)
+
+        # Assert: zero innovation -> zero spurious acceleration kick on tick 0
+        assert abs(float(accel[0])) < 1e-12
+        assert tracker.x[0, 0] == pytest.approx(1.0, abs=1e-12)

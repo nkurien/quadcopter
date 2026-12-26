@@ -282,6 +282,7 @@ class KinematicAccelTracker:
         self._last_t: float | None = None
         self._time_since_update: float = 0.0
         self._has_sample: bool = False
+        self.position_lost: bool = False
 
     @property
     def accel(self) -> np.ndarray:
@@ -298,6 +299,7 @@ class KinematicAccelTracker:
         self._last_t = None
         self._time_since_update = 0.0
         self._has_sample = False
+        self.position_lost = False
 
     def decay(self, dt: float) -> None:
         """Decay stale acceleration estimate toward zero during position dropout."""
@@ -305,6 +307,7 @@ class KinematicAccelTracker:
             return
         self._time_since_update += float(dt)
         if self._time_since_update > self.timeout_s:
+            self.position_lost = True
             if self.decay_tau_s > 0.0:
                 scale = 1.0 / (1.0 + float(dt) / self.decay_tau_s)
                 self.x[:, 2] *= scale
@@ -321,12 +324,19 @@ class KinematicAccelTracker:
             self.P = np.repeat(np.diag([0.01, 0.1, 1.0])[None, :, :], 3, axis=0)
             self._last_t = float(t)
             self._time_since_update = 0.0
+            self.position_lost = False
             return self.accel
 
-        dt = default_dt if self._last_t is None or t <= self._last_t else (t - self._last_t)
+        if not self._has_sample:
+            dt = 0.0
+        elif self._last_t is not None and t > self._last_t:
+            dt = t - self._last_t
+        else:
+            dt = default_dt
         self._last_t = float(t)
         self._time_since_update = 0.0
         self._has_sample = True
+        self.position_lost = False
         F = np.array(
             [
                 [1.0, dt, 0.5 * dt * dt],
@@ -335,7 +345,11 @@ class KinematicAccelTracker:
             ],
             dtype=np.float64,
         )
-        Q = np.diag([1e-6, 1e-4, self.jerk_var * dt])
+        Q = (
+            np.zeros((3, 3), dtype=np.float64)
+            if dt == 0.0
+            else np.diag([1e-6, 1e-4, self.jerk_var * dt])
+        )
 
         for i in range(3):
             xp = F @ self.x[i]
@@ -352,18 +366,32 @@ class KinematicAccelTracker:
         return self.accel
 
 
-def _measurement_is_finite(meas: SensorMeasurement) -> bool:
-    if not (
+def _imu_is_finite(meas: SensorMeasurement) -> bool:
+    return (
         math.isfinite(meas.t)
         and bool(np.all(np.isfinite(meas.gyro)))
         and bool(np.all(np.isfinite(meas.accel)))
-    ):
-        return False
-    if meas.yaw is not None and not math.isfinite(meas.yaw):
-        return False
-    if meas.pos is not None and not bool(np.all(np.isfinite(meas.pos))):
-        return False
-    return not (meas.vel is not None and not bool(np.all(np.isfinite(meas.vel))))
+    )
+
+
+def _sanitize_aux_measurements(
+    meas: SensorMeasurement,
+) -> tuple[float | None, np.ndarray | None, np.ndarray | None, int]:
+    """Treat non-finite optional aiding sensors (yaw, pos, vel) as missing and count faults."""
+    aux_faults = 0
+    yaw_val = meas.yaw
+    if yaw_val is not None and not math.isfinite(yaw_val):
+        yaw_val = None
+        aux_faults += 1
+    pos_val = meas.pos
+    if pos_val is not None and not bool(np.all(np.isfinite(pos_val))):
+        pos_val = None
+        aux_faults += 1
+    vel_val = meas.vel
+    if vel_val is not None and not bool(np.all(np.isfinite(vel_val))):
+        vel_val = None
+        aux_faults += 1
+    return yaw_val, pos_val, vel_val, aux_faults
 
 
 class ComplementaryEstimator:
@@ -385,6 +413,7 @@ class ComplementaryEstimator:
         self.fault_active = False
         self.fault_latched = False
         self.fault_count = 0
+        self.aux_fault_count = 0
         self._last_est = StateEstimate(
             p=np.zeros(3, dtype=np.float64),
             v=np.zeros(3, dtype=np.float64),
@@ -397,6 +426,7 @@ class ComplementaryEstimator:
         self.fault_active = False
         self.fault_latched = False
         self.fault_count = 0
+        self.aux_fault_count = 0
         if initial_state is None:
             self.roll_filter.reset(0.0)
             self.pitch_filter.reset(0.0)
@@ -424,7 +454,7 @@ class ComplementaryEstimator:
     def update(self, meas: SensorMeasurement, dt: float) -> StateEstimate:
         if not math.isfinite(dt) or dt <= 0.0:
             raise ValueError(f"dt must be positive, got {dt}")
-        if not _measurement_is_finite(meas):
+        if not _imu_is_finite(meas):
             self.fault_count += 1
             self.fault_active = True
             self.fault_hold_s += dt
@@ -433,21 +463,24 @@ class ComplementaryEstimator:
             return self._last_est
         self.fault_active = False
         self.fault_hold_s = 0.0
+        yaw_meas, pos_meas, vel_meas, aux_faults = _sanitize_aux_measurements(meas)
+        self.aux_fault_count += aux_faults
+
         phi_acc, theta_acc = accel_tilt_angles(meas.accel)
         phi = self.roll_filter.update(float(meas.gyro[0]), phi_acc, dt)
         theta = self.pitch_filter.update(float(meas.gyro[1]), theta_acc, dt)
-        if meas.yaw is not None:
-            self.yaw = float(meas.yaw)
+        if yaw_meas is not None:
+            self.yaw = float(yaw_meas)
         else:
             self.yaw = _wrap_angle(self.yaw + float(meas.gyro[2]) * dt)
 
         q_hat = euler_to_quat(phi, theta, self.yaw)
         a_world = quat_to_R(q_hat) @ meas.accel - self.params.vehicle.gravity * _E3
         self.pos_kf.predict(a_world, dt)
-        if meas.pos is not None:
-            self.pos_kf.update_position(meas.pos)
-        if meas.vel is not None:
-            self.pos_kf.update_velocity(meas.vel)
+        if pos_meas is not None:
+            self.pos_kf.update_position(pos_meas)
+        if vel_meas is not None:
+            self.pos_kf.update_velocity(vel_meas)
 
         self._last_est = StateEstimate(
             p=self.pos_kf.p.copy(),
@@ -496,6 +529,7 @@ class MahonyEstimator:
         self.fault_active = False
         self.fault_latched = False
         self.fault_count = 0
+        self.aux_fault_count = 0
         self._last_est = StateEstimate(
             p=np.zeros(3, dtype=np.float64),
             v=np.zeros(3, dtype=np.float64),
@@ -503,12 +537,18 @@ class MahonyEstimator:
             omega=np.zeros(3, dtype=np.float64),
         )
 
+    @property
+    def position_lost(self) -> bool:
+        """True when external position aiding has timed out after a previous valid fix."""
+        return self.accel_tracker.position_lost
+
     def reset(self, initial_state: RigidBodyState | None = None) -> None:
         self.bias = np.zeros(3, dtype=np.float64)
         self.fault_hold_s = 0.0
         self.fault_active = False
         self.fault_latched = False
         self.fault_count = 0
+        self.aux_fault_count = 0
         if initial_state is None:
             self.q = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64)
             self.accel_tracker.reset()
@@ -534,7 +574,7 @@ class MahonyEstimator:
         """Advance Mahony attitude + bias estimate and translational KF (eq:mahony)."""
         if not math.isfinite(dt) or dt <= 0.0:
             raise ValueError(f"dt must be positive, got {dt}")
-        if not _measurement_is_finite(meas):
+        if not _imu_is_finite(meas):
             self.fault_count += 1
             self.fault_active = True
             self.fault_hold_s += dt
@@ -543,12 +583,15 @@ class MahonyEstimator:
             return self._last_est
         self.fault_active = False
         self.fault_hold_s = 0.0
+        yaw_meas, pos_meas, vel_meas, aux_faults = _sanitize_aux_measurements(meas)
+        self.aux_fault_count += aux_faults
+
         g = self.params.vehicle.gravity
         R_hat = quat_to_R(self.q)
 
         if self.use_pos_aiding:
-            if meas.pos is not None:
-                self.accel_tracker.update(meas.pos, meas.t, self.params.rates.dt_position)
+            if pos_meas is not None:
+                self.accel_tracker.update(pos_meas, meas.t, self.params.rates.dt_position)
             else:
                 self.accel_tracker.decay(dt)
         a_ext = self.accel_tracker.accel if self.use_pos_aiding else np.zeros(3, dtype=np.float64)
@@ -571,13 +614,13 @@ class MahonyEstimator:
 
         # Optional external yaw error projected into body frame (orthogonal to gravity error)
         yaw_err_body = np.zeros(3, dtype=np.float64)
-        if meas.yaw is not None and self.yaw_kp > 0.0:
+        if yaw_meas is not None and self.yaw_kp > 0.0:
             psi_hat = float(quat_to_euler(self.q)[2])
-            yaw_err = _wrap_angle(float(meas.yaw) - psi_hat)
+            yaw_err = _wrap_angle(float(yaw_meas) - psi_hat)
             yaw_err_body = R_hat.T @ np.array([0.0, 0.0, yaw_err], dtype=np.float64)
 
         # Bias integration and exact quaternion exponential step (eq:mahony, eq:qexp)
-        err_for_bias = gain_scale * err + (yaw_err_body if meas.yaw is not None else 0.0)
+        err_for_bias = gain_scale * err + (yaw_err_body if yaw_meas is not None else 0.0)
         self.bias = self.bias - self.ki * err_for_bias * dt
         omega_hat = meas.gyro - self.bias
         omega_corr = omega_hat + (self.kp * gain_scale) * err + self.yaw_kp * yaw_err_body
@@ -585,10 +628,10 @@ class MahonyEstimator:
 
         a_world = quat_to_R(self.q) @ meas.accel - g * _E3
         self.pos_kf.predict(a_world, dt)
-        if meas.pos is not None:
-            self.pos_kf.update_position(meas.pos)
-        if meas.vel is not None:
-            self.pos_kf.update_velocity(meas.vel)
+        if pos_meas is not None:
+            self.pos_kf.update_position(pos_meas)
+        if vel_meas is not None:
+            self.pos_kf.update_velocity(vel_meas)
 
         self._last_est = StateEstimate(
             p=self.pos_kf.p.copy(),
@@ -656,12 +699,18 @@ class ComplementaryKFEstimator:
         self.fault_active = False
         self.fault_latched = False
         self.fault_count = 0
+        self.aux_fault_count = 0
         self._last_est = StateEstimate(
             p=np.zeros(3, dtype=np.float64),
             v=np.zeros(3, dtype=np.float64),
             q=np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64),
             omega=np.zeros(3, dtype=np.float64),
         )
+
+    @property
+    def position_lost(self) -> bool:
+        """True when external position aiding has timed out after a previous valid fix."""
+        return self.accel_tracker.position_lost
 
     @property
     def bias(self) -> np.ndarray:
@@ -673,6 +722,7 @@ class ComplementaryKFEstimator:
         self.fault_active = False
         self.fault_latched = False
         self.fault_count = 0
+        self.aux_fault_count = 0
         if initial_state is None:
             self.roll_kf.reset(0.0, 0.0)
             self.pitch_kf.reset(0.0, 0.0)
@@ -702,7 +752,7 @@ class ComplementaryKFEstimator:
     def update(self, meas: SensorMeasurement, dt: float) -> StateEstimate:
         if not math.isfinite(dt) or dt <= 0.0:
             raise ValueError(f"dt must be positive, got {dt}")
-        if not _measurement_is_finite(meas):
+        if not _imu_is_finite(meas):
             self.fault_count += 1
             self.fault_active = True
             self.fault_hold_s += dt
@@ -711,9 +761,12 @@ class ComplementaryKFEstimator:
             return self._last_est
         self.fault_active = False
         self.fault_hold_s = 0.0
+        yaw_meas, pos_meas, vel_meas, aux_faults = _sanitize_aux_measurements(meas)
+        self.aux_fault_count += aux_faults
+
         if self.use_pos_aiding:
-            if meas.pos is not None:
-                self.accel_tracker.update(meas.pos, meas.t, self.params.rates.dt_position)
+            if pos_meas is not None:
+                self.accel_tracker.update(pos_meas, meas.t, self.params.rates.dt_position)
             else:
                 self.accel_tracker.decay(dt)
         q_prev = euler_to_quat(self.roll_kf.angle, self.pitch_kf.angle, self.yaw)
@@ -727,8 +780,8 @@ class ComplementaryKFEstimator:
         )
         phi, b_x = self.roll_kf.update(float(meas.gyro[0]), phi_acc, dt, r_meas=r_meas)
         theta, b_y = self.pitch_kf.update(float(meas.gyro[1]), theta_acc, dt, r_meas=r_meas)
-        if meas.yaw is not None:
-            self.yaw = float(meas.yaw)
+        if yaw_meas is not None:
+            self.yaw = float(yaw_meas)
         else:
             self.yaw = _wrap_angle(self.yaw + float(meas.gyro[2]) * dt)
 
@@ -739,10 +792,10 @@ class ComplementaryKFEstimator:
         )
         a_world = quat_to_R(q_hat) @ meas.accel - self.params.vehicle.gravity * _E3
         self.pos_kf.predict(a_world, dt)
-        if meas.pos is not None:
-            self.pos_kf.update_position(meas.pos)
-        if meas.vel is not None:
-            self.pos_kf.update_velocity(meas.vel)
+        if pos_meas is not None:
+            self.pos_kf.update_position(pos_meas)
+        if vel_meas is not None:
+            self.pos_kf.update_velocity(vel_meas)
 
         self._last_est = StateEstimate(
             p=self.pos_kf.p.copy(),

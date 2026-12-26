@@ -255,6 +255,14 @@ void test_mahony_position_dropout_recovery() {
     const float pitch_deg = std::fabs(quadpoc::quat_to_euler(last.q)[1]) * (180.0f / quadpoc::kPi);
     check(std::fabs(est.accel_tracker.accel()[0]) < 0.05f, "stale accel decays on dropout");
     check(pitch_deg < 1.0f, "mahony attitude recovers after pos dropout");
+    check(est.position_lost, "position_lost flag raised during dropout");
+    quadpoc::SensorMeasurement rec_meas{};
+    rec_meas.t = 5.0f;
+    rec_meas.accel = {0.0f, 0.0f, p.vehicle.gravity};
+    rec_meas.yaw = 0.0f;
+    rec_meas.pos = quadpoc::Vec3{0.0f, 0.0f, 0.0f};
+    est.update(rec_meas, 0.001f);
+    check(!est.position_lost, "position_lost flag cleared on valid pos");
 }
 
 void test_fault_guards_nan_zero_dt_and_zero_kf_variance() {
@@ -307,6 +315,23 @@ void test_fault_guards_nan_zero_dt_and_zero_kf_variance() {
     check(est.fault_latched, "Mahony latches fault after > 5 ms");
     const auto s_ok = est.update(good_meas, 0.001f);
     check(std::isfinite(s_ok.q[0]) && !est.fault_active && est.fault_latched, "Mahony recovers");
+
+    // 2b. NaN yaw/pos/vel must NOT freeze gyro integration; counts aux fault instead
+    est.reset({0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f, 0.0f});
+    quadpoc::StateEstimate s_yaw_nan{};
+    for (int k = 0; k < 50; ++k) {
+        quadpoc::SensorMeasurement aux_bad{};
+        aux_bad.t = static_cast<float>(k) * 0.001f;
+        aux_bad.gyro = {0.5f, 0.0f, 0.0f};
+        aux_bad.accel = {0.0f, 0.0f, p.vehicle.gravity};
+        aux_bad.yaw = nan_v;
+        aux_bad.pos = quadpoc::Vec3{nan_v, 0.0f, 0.0f};
+        aux_bad.vel = quadpoc::Vec3{0.0f, nan_v, 0.0f};
+        s_yaw_nan = est.update(aux_bad, 0.001f);
+    }
+    check(quadpoc::quat_to_euler(s_yaw_nan.q)[0] > 0.02f, "NaN yaw does not freeze gyro");
+    check(!est.fault_latched, "NaN yaw does not trigger IMU fault latch");
+    check(est.aux_fault_count >= 50u, "aux_fault_count incremented on NaN yaw/pos/vel");
 
     // 3. Mixer: NaN input marks invalid without outputting NaN or cutting motors to zero
     const auto m_bad = quadpoc::mix(nan_v, {0.0f, inf_v, 0.0f}, p.vehicle, true);
