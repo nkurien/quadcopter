@@ -1,0 +1,346 @@
+//! Mahony SO(3) attitude/bias observer and translational Kalman filters (ch06_estimation.tex).
+//!
+//! Direct port of `src/quadpoc/estimator.py`: eq:accangle, eq:mahony, eq:kfpred, eq:kfupd.
+
+use crate::attitude::{
+    cross3, mat3_mul_vec3, mat3_t_mul_vec3, norm3, quat_exp, quat_mul, quat_normalize,
+    quat_to_euler, quat_to_r, Quat, Vec3,
+};
+use crate::controller::StateEstimate;
+use crate::math::{atan2f, fabsf, hypotf, wrap_angle};
+use crate::params::Params;
+
+/// One IMU + optional external heading/position/velocity measurement (all SI, `f32`).
+#[derive(Debug, Clone, Copy)]
+pub struct SensorMeasurement {
+    pub t: f32,
+    pub gyro: Vec3,
+    pub accel: Vec3,
+    pub yaw: Option<f32>,
+    pub pos: Option<Vec3>,
+    pub vel: Option<Vec3>,
+}
+
+/// Roll and pitch from body-frame specific force under static balance (eq:accangle).
+#[inline]
+pub fn accel_tilt_angles(accel: Vec3) -> (f32, f32) {
+    let phi = atan2f(accel[1], accel[2]);
+    let theta = atan2f(-accel[0], hypotf(accel[1], accel[2]));
+    (phi, theta)
+}
+
+/// Three-axis decoupled 2-state linear KF on `(p, v)` driven by world-frame acceleration.
+#[derive(Debug, Clone, Copy)]
+pub struct PositionVelocityKf {
+    pub accel_var: f32,
+    pub r_pos: f32,
+    pub r_vel: f32,
+    pub p: Vec3,
+    pub v: Vec3,
+    pub cov: [[[f32; 2]; 2]; 3],
+}
+
+impl PositionVelocityKf {
+    pub fn new(accel_std: f32, pos_std: f32, vel_std: f32) -> Self {
+        let mut s = Self {
+            accel_var: accel_std * accel_std,
+            r_pos: pos_std * pos_std,
+            r_vel: vel_std * vel_std,
+            p: [0.0; 3],
+            v: [0.0; 3],
+            cov: [[[0.1, 0.0], [0.0, 0.1]]; 3],
+        };
+        s.reset([0.0; 3], [0.0; 3]);
+        s
+    }
+
+    pub fn reset(&mut self, p0: Vec3, v0: Vec3) {
+        self.p = p0;
+        self.v = v0;
+        self.cov = [[[0.1, 0.0], [0.0, 0.1]]; 3];
+    }
+
+    pub fn predict(&mut self, a_world: Vec3, dt: f32) {
+        let dt2 = dt * dt;
+        let g0 = 0.5 * dt2;
+        let g1 = dt;
+        let q00 = self.accel_var * g0 * g0;
+        let q01 = self.accel_var * g0 * g1;
+        let q11 = self.accel_var * g1 * g1;
+
+        for (i, &a_i) in a_world.iter().enumerate() {
+            self.p[i] += self.v[i] * dt + 0.5 * a_i * dt2;
+            self.v[i] += a_i * dt;
+
+            let p00 = self.cov[i][0][0];
+            let p01 = self.cov[i][0][1];
+            let p10 = self.cov[i][1][0];
+            let p11 = self.cov[i][1][1];
+
+            // F * P * F^T + Q for F = [[1, dt], [0, 1]]
+            let fp00 = p00 + dt * p10;
+            let fp01 = p01 + dt * p11;
+            self.cov[i][0][0] = fp00 + dt * fp01 + q00;
+            self.cov[i][0][1] = fp01 + q01;
+            self.cov[i][1][0] = p10 + dt * p11 + q01;
+            self.cov[i][1][1] = p11 + q11;
+        }
+    }
+
+    pub fn update_position(&mut self, pos_meas: Vec3) {
+        for (i, &z_i) in pos_meas.iter().enumerate() {
+            let p00 = self.cov[i][0][0];
+            let p01 = self.cov[i][0][1];
+            let p10 = self.cov[i][1][0];
+            let p11 = self.cov[i][1][1];
+            let s_val = p00 + self.r_pos;
+            let k0 = p00 / s_val;
+            let k1 = p10 / s_val;
+            let innov = z_i - self.p[i];
+            self.p[i] += k0 * innov;
+            self.v[i] += k1 * innov;
+            self.cov[i][0][0] = (1.0 - k0) * p00;
+            self.cov[i][0][1] = (1.0 - k0) * p01;
+            self.cov[i][1][0] = -k1 * p00 + p10;
+            self.cov[i][1][1] = -k1 * p01 + p11;
+        }
+    }
+
+    pub fn update_velocity(&mut self, vel_meas: Vec3) {
+        for (i, &z_i) in vel_meas.iter().enumerate() {
+            let p00 = self.cov[i][0][0];
+            let p01 = self.cov[i][0][1];
+            let p10 = self.cov[i][1][0];
+            let p11 = self.cov[i][1][1];
+            let s_val = p11 + self.r_vel;
+            let k0 = p01 / s_val;
+            let k1 = p11 / s_val;
+            let innov = z_i - self.v[i];
+            self.p[i] += k0 * innov;
+            self.v[i] += k1 * innov;
+            self.cov[i][0][0] = p00 - k0 * p10;
+            self.cov[i][0][1] = p01 - k0 * p11;
+            self.cov[i][1][0] = (1.0 - k1) * p10;
+            self.cov[i][1][1] = (1.0 - k1) * p11;
+        }
+    }
+}
+
+/// Three-axis kinematic `(p, v, a)` Kalman tracker for position-aided gravity alignment.
+#[derive(Debug, Clone, Copy)]
+pub struct KinematicAccelTracker {
+    pub r_pos: f32,
+    pub jerk_var: f32,
+    pub x: [[f32; 3]; 3],
+    pub cov: [[[f32; 3]; 3]; 3],
+    pub last_t: Option<f32>,
+}
+
+impl KinematicAccelTracker {
+    pub fn new(pos_std: f32, jerk_std: f32) -> Self {
+        let mut s = Self {
+            r_pos: pos_std * pos_std,
+            jerk_var: jerk_std * jerk_std,
+            x: [[0.0; 3]; 3],
+            cov: [[[0.0; 3]; 3]; 3],
+            last_t: None,
+        };
+        s.reset([0.0; 3], [0.0; 3]);
+        s
+    }
+
+    pub fn reset(&mut self, p0: Vec3, v0: Vec3) {
+        self.x = [[0.0; 3]; 3];
+        for i in 0..3 {
+            self.x[i][0] = p0[i];
+            self.x[i][1] = v0[i];
+        }
+        self.cov = [[[0.01, 0.0, 0.0], [0.0, 0.1, 0.0], [0.0, 0.0, 1.0]]; 3];
+        self.last_t = None;
+    }
+
+    #[inline]
+    pub fn accel(&self) -> Vec3 {
+        [self.x[0][2], self.x[1][2], self.x[2][2]]
+    }
+
+    pub fn update(&mut self, pos_meas: Vec3, t: f32, default_dt: f32) -> Vec3 {
+        let dt = match self.last_t {
+            Some(prev) if t > prev => t - prev,
+            _ => default_dt,
+        };
+        self.last_t = Some(t);
+        let half_dt2 = 0.5 * dt * dt;
+        let f_mat = [[1.0, dt, half_dt2], [0.0, 1.0, dt], [0.0, 0.0, 1.0]];
+        let q_diag = [1e-6_f32, 1e-4_f32, self.jerk_var * dt];
+
+        for (axis, &z_axis) in pos_meas.iter().enumerate() {
+            let xa = self.x[axis];
+            let xp = [
+                xa[0] + dt * xa[1] + half_dt2 * xa[2],
+                xa[1] + dt * xa[2],
+                xa[2],
+            ];
+
+            // fp = F * P, pp = fp * F^T + Q
+            let p_old = self.cov[axis];
+            let mut fp = [[0.0_f32; 3]; 3];
+            for r in 0..3 {
+                for c in 0..3 {
+                    fp[r][c] = f_mat[r][0] * p_old[0][c]
+                        + f_mat[r][1] * p_old[1][c]
+                        + f_mat[r][2] * p_old[2][c];
+                }
+            }
+            let mut pp = [[0.0_f32; 3]; 3];
+            for r in 0..3 {
+                for c in 0..3 {
+                    pp[r][c] =
+                        fp[r][0] * f_mat[c][0] + fp[r][1] * f_mat[c][1] + fp[r][2] * f_mat[c][2];
+                }
+                pp[r][r] += q_diag[r];
+            }
+
+            let s_val = pp[0][0] + self.r_pos;
+            let k = [pp[0][0] / s_val, pp[1][0] / s_val, pp[2][0] / s_val];
+            let innov = z_axis - xp[0];
+            for r in 0..3 {
+                self.x[axis][r] = xp[r] + k[r] * innov;
+            }
+            let mut p_new = [[0.0_f32; 3]; 3];
+            for r in 0..3 {
+                for c in 0..3 {
+                    p_new[r][c] = pp[r][c] - k[r] * pp[0][c];
+                }
+            }
+            self.cov[axis] = p_new;
+        }
+        self.accel()
+    }
+}
+
+/// Nonlinear Mahony observer on `SO(3)` with gyro-bias estimation and position KF (eq:mahony).
+#[derive(Debug, Clone, Copy)]
+pub struct MahonyEstimator {
+    pub params: Params,
+    pub use_pos_aiding: bool,
+    pub q: Quat,
+    pub bias: Vec3,
+    pub accel_tracker: KinematicAccelTracker,
+    pub pos_kf: PositionVelocityKf,
+}
+
+impl MahonyEstimator {
+    pub fn new(params: Params, use_pos_aiding: bool) -> Self {
+        let ep = params.estimator;
+        Self {
+            params,
+            use_pos_aiding,
+            q: [1.0, 0.0, 0.0, 0.0],
+            bias: [0.0; 3],
+            accel_tracker: KinematicAccelTracker::new(ep.pos_noise_std, ep.pos_aiding_jerk_std),
+            pos_kf: PositionVelocityKf::new(
+                ep.pos_kf_accel_std,
+                ep.pos_noise_std,
+                ep.vel_noise_std,
+            ),
+        }
+    }
+
+    pub fn reset(&mut self, p0: Vec3, v0: Vec3, q0: Quat) {
+        self.q = quat_normalize(q0);
+        self.bias = [0.0; 3];
+        self.accel_tracker.reset(p0, v0);
+        self.pos_kf.reset(p0, v0);
+    }
+
+    pub fn update(&mut self, meas: &SensorMeasurement, dt: f32) -> StateEstimate {
+        let g = self.params.vehicle.gravity;
+        let ep = self.params.estimator;
+        let r_hat = quat_to_r(self.q);
+
+        if self.use_pos_aiding {
+            if let Some(pos) = meas.pos {
+                self.accel_tracker
+                    .update(pos, meas.t, self.params.rates.dt_position);
+            }
+        }
+        let a_ext = if self.use_pos_aiding {
+            self.accel_tracker.accel()
+        } else {
+            [0.0; 3]
+        };
+
+        let f_ref_world = [a_ext[0], a_ext[1], a_ext[2] + g];
+        let f_ref_norm = norm3(f_ref_world);
+        let f_norm = norm3(meas.accel);
+        let mut err = [0.0_f32; 3];
+        let mut gain_scale = 0.0_f32;
+
+        if f_norm > 1e-6 && f_ref_norm > 1e-6 {
+            let rel_dev = fabsf(f_norm - f_ref_norm) / f_ref_norm;
+            gain_scale = if ep.mahony_accel_gate <= 0.0 || rel_dev <= ep.mahony_accel_gate {
+                1.0
+            } else {
+                ep.mahony_accel_gate / rel_dev
+            };
+            let inv_f = 1.0 / f_norm;
+            let v_m = [
+                meas.accel[0] * inv_f,
+                meas.accel[1] * inv_f,
+                meas.accel[2] * inv_f,
+            ];
+            let f_ref_body = mat3_t_mul_vec3(&r_hat, f_ref_world);
+            let inv_ref = 1.0 / f_ref_norm;
+            let v_hat = [
+                f_ref_body[0] * inv_ref,
+                f_ref_body[1] * inv_ref,
+                f_ref_body[2] * inv_ref,
+            ];
+            err = cross3(v_m, v_hat);
+        }
+
+        // External yaw error projected into body frame (orthogonal to gravity error)
+        let mut yaw_err_body = [0.0_f32; 3];
+        if let Some(yaw_meas) = meas.yaw {
+            if ep.mahony_yaw_kp > 0.0 {
+                let psi_hat = quat_to_euler(self.q)[2];
+                let yaw_err = wrap_angle(yaw_meas - psi_hat);
+                yaw_err_body = mat3_t_mul_vec3(&r_hat, [0.0, 0.0, yaw_err]);
+            }
+        }
+
+        let has_yaw = meas.yaw.is_some();
+        let mut omega_hat = [0.0_f32; 3];
+        let mut omega_corr = [0.0_f32; 3];
+        for i in 0..3 {
+            let err_for_bias = gain_scale * err[i] + if has_yaw { yaw_err_body[i] } else { 0.0 };
+            self.bias[i] -= ep.mahony_ki * err_for_bias * dt;
+            omega_hat[i] = meas.gyro[i] - self.bias[i];
+            omega_corr[i] = omega_hat[i]
+                + (ep.mahony_kp * gain_scale) * err[i]
+                + ep.mahony_yaw_kp * yaw_err_body[i];
+        }
+
+        let step_vec = [omega_corr[0] * dt, omega_corr[1] * dt, omega_corr[2] * dt];
+        self.q = quat_normalize(quat_mul(self.q, quat_exp(step_vec)));
+
+        let r_new = quat_to_r(self.q);
+        let a_rot = mat3_mul_vec3(&r_new, meas.accel);
+        let a_world = [a_rot[0], a_rot[1], a_rot[2] - g];
+        self.pos_kf.predict(a_world, dt);
+        if let Some(pos) = meas.pos {
+            self.pos_kf.update_position(pos);
+        }
+        if let Some(vel) = meas.vel {
+            self.pos_kf.update_velocity(vel);
+        }
+
+        StateEstimate {
+            p: self.pos_kf.p,
+            v: self.pos_kf.v,
+            q: self.q,
+            omega: omega_hat,
+        }
+    }
+}
