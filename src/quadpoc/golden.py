@@ -601,12 +601,176 @@ pub const DEFAULT_PARAMS: Params = Params {{
 """
 
 
+def _cpp_f32_lit(val: float) -> str:
+    """Format a Python float cleanly as a C++ float literal."""
+    s = f"{float(val):.7g}"
+    if "." not in s and "e" not in s and "E" not in s:
+        s += ".0"
+    return f"{s}f"
+
+
+def _cpp_f32_arr3(vals: tuple[float, float, float]) -> str:
+    return f"{{{_cpp_f32_lit(vals[0])}, {_cpp_f32_lit(vals[1])}, {_cpp_f32_lit(vals[2])}}}"
+
+
+def render_cpp_params_source(params: Params) -> str:
+    """Render ``ports/cpp/include/quadpoc/params.hpp`` from ``configs/vehicle.yaml``."""
+    v = params.vehicle
+    g = params.gains
+    r = params.rates
+    s = params.sensors
+    e = params.estimator
+    return f"""// Vehicle, controller, rate, and estimator constants from configs/vehicle.yaml.
+// Do not hand-edit constants here; regenerate via `python -m quadpoc.golden`.
+
+#pragma once
+
+#include <array>
+
+namespace quadpoc {{
+
+constexpr float kFrac1Sqrt2 = 0.70710678f;
+
+struct VehicleParams {{
+    float gravity;
+    float mass;
+    float arm_length;
+    std::array<float, 3> inertia;
+    float k_t;
+    float k_q;
+    float tau_m;
+    float omega_min;
+    float omega_max;
+
+    constexpr float a() const noexcept {{ return arm_length * kFrac1Sqrt2; }}
+    constexpr float kappa() const noexcept {{ return k_q / k_t; }}
+    constexpr float hover_thrust() const noexcept {{ return mass * gravity; }}
+    constexpr float t_max_per_motor() const noexcept {{ return k_t * omega_max * omega_max; }}
+    constexpr float t_min_per_motor() const noexcept {{ return k_t * omega_min * omega_min; }}
+}};
+
+struct RateGains {{
+    std::array<float, 3> kp;
+    std::array<float, 3> ki;
+    std::array<float, 3> kd;
+    float d_cutoff_hz;
+    std::array<float, 3> kb;
+}};
+
+struct AttitudeGains {{
+    std::array<float, 3> kp;
+}};
+
+struct VelocityGains {{
+    std::array<float, 3> kp;
+    std::array<float, 3> ki;
+}};
+
+struct PositionGains {{
+    std::array<float, 3> kp;
+    float max_tilt_rad;
+    float min_specific_force_g;
+}};
+
+struct GainsParams {{
+    RateGains rate;
+    AttitudeGains attitude;
+    VelocityGains velocity;
+    PositionGains position;
+}};
+
+struct RatesParams {{
+    float dt;
+    float dt_imu;
+    float dt_attitude;
+    float dt_position;
+    float latency_s;
+}};
+
+struct EstimatorParams {{
+    float mahony_kp;
+    float mahony_ki;
+    float mahony_yaw_kp;
+    float mahony_accel_gate;
+    float pos_kf_accel_std;
+    float pos_aiding_jerk_std;
+    float pos_noise_std;
+    float vel_noise_std;
+}};
+
+struct Params {{
+    VehicleParams vehicle;
+    GainsParams gains;
+    RatesParams rates;
+    EstimatorParams estimator;
+}};
+
+constexpr Params kDefaultParams{{
+    VehicleParams{{
+        {_cpp_f32_lit(v.gravity)},
+        {_cpp_f32_lit(v.mass)},
+        {_cpp_f32_lit(v.arm_length)},
+        {_cpp_f32_arr3(v.inertia)},
+        {_cpp_f32_lit(v.k_t)},
+        {_cpp_f32_lit(v.k_q)},
+        {_cpp_f32_lit(v.tau_m)},
+        {_cpp_f32_lit(v.omega_min)},
+        {_cpp_f32_lit(v.omega_max)},
+    }},
+    GainsParams{{
+        RateGains{{
+            {_cpp_f32_arr3(g.rate.kp)},
+            {_cpp_f32_arr3(g.rate.ki)},
+            {_cpp_f32_arr3(g.rate.kd)},
+            {_cpp_f32_lit(g.rate.d_cutoff_hz)},
+            {_cpp_f32_arr3(g.rate.kb)},
+        }},
+        AttitudeGains{{{_cpp_f32_arr3(g.attitude.kp)}}},
+        VelocityGains{{
+            {_cpp_f32_arr3(g.velocity.kp)},
+            {_cpp_f32_arr3(g.velocity.ki)},
+        }},
+        PositionGains{{
+            {_cpp_f32_arr3(g.position.kp)},
+            {_cpp_f32_lit(g.position.max_tilt_rad)},
+            {_cpp_f32_lit(g.position.min_specific_force_g)},
+        }},
+    }},
+    RatesParams{{
+        {_cpp_f32_lit(r.dt)},
+        {_cpp_f32_lit(r.dt_imu)},
+        {_cpp_f32_lit(r.dt_attitude)},
+        {_cpp_f32_lit(r.dt_position)},
+        {_cpp_f32_lit(r.latency_s)},
+    }},
+    EstimatorParams{{
+        {_cpp_f32_lit(e.mahony_kp)},
+        {_cpp_f32_lit(e.mahony_ki)},
+        {_cpp_f32_lit(e.mahony_yaw_kp)},
+        {_cpp_f32_lit(e.mahony_accel_gate)},
+        {_cpp_f32_lit(e.pos_kf_accel_std)},
+        {_cpp_f32_lit(e.pos_aiding_jerk_std)},
+        {_cpp_f32_lit(s.pos_noise_std)},
+        {_cpp_f32_lit(s.vel_noise_std)},
+    }},
+}};
+
+}}  // namespace quadpoc
+"""
+
+
 if __name__ == "__main__":
     p = load_params()
     traces = export_all_golden_traces(p)
-    rust_params_path = Path(__file__).resolve().parents[2] / "ports" / "rust" / "src" / "params.rs"
+    repo_root = Path(__file__).resolve().parents[2]
+    rust_params_path = repo_root / "ports" / "rust" / "src" / "params.rs"
     rust_params_path.parent.mkdir(parents=True, exist_ok=True)
     rust_params_path.write_text(render_rust_params_source(p), encoding="utf-8")
+
+    cpp_params_path = repo_root / "ports" / "cpp" / "include" / "quadpoc" / "params.hpp"
+    cpp_params_path.parent.mkdir(parents=True, exist_ok=True)
+    cpp_params_path.write_text(render_cpp_params_source(p), encoding="utf-8")
     for name, path in traces.items():
         print(f"{name}: {path}")
     print(f"rust_params: {rust_params_path}")
+    print(f"cpp_params: {cpp_params_path}")

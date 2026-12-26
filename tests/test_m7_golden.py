@@ -4,7 +4,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from quadpoc.golden import export_all_golden_traces, render_rust_params_source
+from quadpoc.golden import (
+    export_all_golden_traces,
+    render_cpp_params_source,
+    render_rust_params_source,
+)
 from quadpoc.params import Params
 
 
@@ -18,6 +22,24 @@ class TestGoldenExportAndSync:
         # Act
         expected = render_rust_params_source(params)
         actual = rust_params.read_text(encoding="utf-8")
+
+        # Assert
+        assert actual == expected
+
+    def test_cpp_params_header_matches_vehicle_yaml(self, params: Params) -> None:
+        # Arrange
+        cpp_params = (
+            Path(__file__).resolve().parents[1]
+            / "ports"
+            / "cpp"
+            / "include"
+            / "quadpoc"
+            / "params.hpp"
+        )
+
+        # Act
+        expected = render_cpp_params_source(params)
+        actual = cpp_params.read_text(encoding="utf-8")
 
         # Assert
         assert actual == expected

@@ -10,4 +10,5 @@ build/
 runs/
 ports/rust/target/
 ports/rust/Cargo.lock
+ports/cpp/build/
 .DS_Store
