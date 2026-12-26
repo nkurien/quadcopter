@@ -66,7 +66,8 @@ Default loop latency & $T_\ell$ & \SI{3}{ms} & end-to-end delay \\
 Complementary $\tau$ & $\tau$ & \SI{1.5}{s} & \cref{eq:cfdiscrete} \\
 Mahony gains & $k_P,\,k_I$ & \SI{2.0}{s^{-1}}, \SI{1.0}{s^{-2}} & $\omega_n=\SI{1}{rad/s}$, $\zeta=1$ \\
 Mahony accel gate & & $0.25$ & $|\lVert\vect f_m\rVert-g|/g$ threshold \\
-KF accel-angle std & $\sigma_{\mathrm{acc}}$ & \SI{0.035}{rad} & $\approx\SI{2}{\degree}$ \\
+KF accel-angle density & $\sigma_{c,\mathrm{acc}}$ & $0.010\ \mathrm{rad/\sqrt{Hz}}$ & $\sigma_{\mathrm{acc}}=\sigma_{c,\mathrm{acc}}/\sqrt{\Delta t}$ ($\omega_c\approx\SI{0.8}{rad/s}$) \\
+KF initial covariance & $P_{0,\theta},\,P_{0,b}$ & $10^{-3}\ \mathrm{rad^2},\ 10^{-3}\ \mathrm{(rad/s)^2}$ & avoids startup kick \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -212,7 +213,7 @@ For a single axis take the state $\vect x=(\theta,b)^\top$ and treat the gyro as
 \vect Q=\begin{bmatrix}\sigma_g^2\Delta t&0\\0&\sigma_b^2\Delta t\end{bmatrix},\quad
 \vect R_m=\sigma_{\mathrm{acc}}^2,
 \end{equation}
-with the accelerometer angle \cref{eq:accangle} as the measurement.
+with the accelerometer angle \cref{eq:accangle} as the measurement. To keep the continuous-time filter crossover $\omega_c\approx\sigma_g/\sigma_{c,\mathrm{acc}}$ independent of sample rate, \texttt{ComplementaryKFEstimator} converts the configured continuous-time angle-noise density $\sigma_{c,\mathrm{acc}}$ to per-sample variance $R_m=\sigma_{c,\mathrm{acc}}^2/\Delta t$ (\cref{eq:noisedisc}).
 This filter is the optimal version of the complementary filter: the Kalman gain automatically picks the crossover that minimises variance, and the second state removes the bias offset of \cref{eq:cfbias}. In \cref{fig:estimators} it reduces the RMS error from \SI{3.0}{\degree} (complementary) to \SI{0.25}{\degree}.
 
 \subsection{Full 3-D attitude: the error-state filter}

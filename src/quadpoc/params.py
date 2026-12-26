@@ -172,7 +172,9 @@ class EstimatorParams:
     mahony_ki: float
     mahony_yaw_kp: float
     mahony_accel_gate: float
-    kf_accel_angle_std: float
+    kf_accel_angle_density: float
+    kf_p0_angle: float
+    kf_p0_bias: float
     pos_kf_accel_std: float
     pos_aiding_jerk_std: float
 
@@ -329,7 +331,9 @@ def load_params(path: Path | str | None = None) -> Params:
         mahony_ki=float(e["mahony_ki"]),
         mahony_yaw_kp=float(e["mahony_yaw_kp"]),
         mahony_accel_gate=float(e["mahony_accel_gate"]),
-        kf_accel_angle_std=float(e["kf_accel_angle_std"]),
+        kf_accel_angle_density=float(e["kf_accel_angle_density"]),
+        kf_p0_angle=float(e["kf_p0_angle"]),
+        kf_p0_bias=float(e["kf_p0_bias"]),
         pos_kf_accel_std=float(e["pos_kf_accel_std"]),
         pos_aiding_jerk_std=float(e["pos_aiding_jerk_std"]),
     )

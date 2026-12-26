@@ -148,7 +148,14 @@ class KalmanAttitudeFilter1D:
         self.x = np.array([float(angle0), float(bias0)], dtype=np.float64)
         self.P = self._p0.copy()
 
-    def update(self, gyro_rate: float, accel_angle: float, dt: float) -> tuple[float, float]:
+    def update(
+        self,
+        gyro_rate: float,
+        accel_angle: float,
+        dt: float,
+        *,
+        r_meas: float | None = None,
+    ) -> tuple[float, float]:
         """Predict with gyro input and update with accel tilt angle (eq:kfpred, eq:kfupd)."""
         if dt <= 0.0:
             raise ValueError(f"dt must be positive, got {dt}")
@@ -162,7 +169,8 @@ class KalmanAttitudeFilter1D:
 
         # Update with H = [1, 0] (eq:kfupd)
         innov = float(accel_angle) - float(x_pred[0])
-        s_val = float(P_pred[0, 0]) + self.r_meas
+        r_val = self.r_meas if r_meas is None else float(r_meas)
+        s_val = float(P_pred[0, 0]) + r_val
         K = P_pred[:, 0] / s_val
         self.x = x_pred + K * innov
         eye_kh = np.eye(2, dtype=np.float64) - np.outer(K, np.array([1.0, 0.0]))
@@ -460,23 +468,31 @@ class ComplementaryKFEstimator:
         sp = params.sensors
         ep = params.estimator
         self.use_pos_aiding = use_pos_aiding
-        sig_acc = ep.kf_accel_angle_std if sigma_accel_angle is None else float(sigma_accel_angle)
+        self._fixed_sigma_accel: float | None = (
+            None if sigma_accel_angle is None else float(sigma_accel_angle)
+        )
+        self._accel_angle_density = ep.kf_accel_angle_density
+        sig_acc_init = (
+            self._accel_angle_density / math.sqrt(params.rates.dt_imu)
+            if self._fixed_sigma_accel is None
+            else self._fixed_sigma_accel
+        )
         # Keep non-zero floor for Q so KF stays responsive even when noise is zeroed in unit tests
         sig_g = max(sp.gyro_noise_density, 1e-4)
         sig_b = max(sp.gyro_bias_walk, 1e-4)
         self.roll_kf = KalmanAttitudeFilter1D(
             sigma_gyro=sig_g,
             sigma_bias_walk=sig_b,
-            sigma_accel_angle=sig_acc,
-            p0_angle=0.05,
-            p0_bias=0.01,
+            sigma_accel_angle=sig_acc_init,
+            p0_angle=ep.kf_p0_angle,
+            p0_bias=ep.kf_p0_bias,
         )
         self.pitch_kf = KalmanAttitudeFilter1D(
             sigma_gyro=sig_g,
             sigma_bias_walk=sig_b,
-            sigma_accel_angle=sig_acc,
-            p0_angle=0.05,
-            p0_bias=0.01,
+            sigma_accel_angle=sig_acc_init,
+            p0_angle=ep.kf_p0_angle,
+            p0_bias=ep.kf_p0_bias,
         )
         self.yaw = 0.0
         self.accel_tracker = KinematicAccelTracker(
@@ -516,8 +532,13 @@ class ComplementaryKFEstimator:
         a_ext = self.accel_tracker.accel if self.use_pos_aiding else np.zeros(3, dtype=np.float64)
         f_grav = meas.accel - quat_to_R(q_prev).T @ a_ext
         phi_acc, theta_acc = accel_tilt_angles(f_grav)
-        phi, b_x = self.roll_kf.update(float(meas.gyro[0]), phi_acc, dt)
-        theta, b_y = self.pitch_kf.update(float(meas.gyro[1]), theta_acc, dt)
+        r_meas = (
+            (self._accel_angle_density**2) / dt
+            if self._fixed_sigma_accel is None
+            else (self._fixed_sigma_accel**2)
+        )
+        phi, b_x = self.roll_kf.update(float(meas.gyro[0]), phi_acc, dt, r_meas=r_meas)
+        theta, b_y = self.pitch_kf.update(float(meas.gyro[1]), theta_acc, dt, r_meas=r_meas)
         if meas.yaw is not None:
             self.yaw = float(meas.yaw)
         else:

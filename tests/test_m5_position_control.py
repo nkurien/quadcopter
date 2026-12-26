@@ -13,7 +13,7 @@ from quadpoc.analysis import measure_step_metrics, plot_position_from_log
 from quadpoc.attitude import quat_to_euler, quat_to_R
 from quadpoc.controllers import CascadedController, thrust_vector_to_attitude
 from quadpoc.dynamics import RigidBodyState
-from quadpoc.estimator import MahonyEstimator
+from quadpoc.estimator import ComplementaryKFEstimator, MahonyEstimator
 from quadpoc.params import Params
 from quadpoc.sensors import SensorSuite
 from quadpoc.sim import (
@@ -187,6 +187,55 @@ class TestFullCascadeIntegrationAndPlotting:
         # Assert (both attitude estimation < 1 deg and true position tracking < 5 cm)
         assert att_rms_deg < 1.0
         assert pos_track_rms_m < 0.05
+
+    @pytest.mark.parametrize("seed", [1, 3, 7])
+    def test_complementary_kf_4layer_hover_and_5m_step_are_stable(
+        self,
+        params: Params,
+        seed: int,
+    ) -> None:
+        # Arrange
+        p0 = np.array([0.0, 0.0, 1.0])
+        p_target = np.array([5.0, 0.0, 1.0])
+        bias = (math.radians(1.5), math.radians(-1.0), math.radians(0.5))
+
+        # Act: 4-layer hover with gyro bias
+        arch_hover = run_sim(
+            params,
+            p_ref_fn=lambda _t: p0,
+            t_end=10.0,
+            initial_state=RigidBodyState.hover(p=p0),
+            sensors=SensorSuite(params, seed=seed, gyro_bias_init=bias),
+            estimator=ComplementaryKFEstimator(params),
+            seed=seed,
+            scenario="P0_1_kf_hover",
+        )
+        mask = arch_hover.series["t"] >= 4.0
+        e_true = np.degrees([quat_to_euler(q)[:2] for q in arch_hover.series["q"][mask]])
+        e_hat = np.degrees([quat_to_euler(q)[:2] for q in arch_hover.series["q_hat"][mask]])
+        att_rms_deg = float(np.sqrt(np.mean((e_hat - e_true) ** 2)))
+        settled_max_tilt_deg = float(np.max(np.abs(e_true)))
+
+        # Act: 4-layer 5 m step with gyro bias
+        arch_step = run_sim(
+            params,
+            p_ref_fn=lambda _t: p_target,
+            t_end=10.0,
+            initial_state=RigidBodyState.hover(p=p0),
+            sensors=SensorSuite(params, seed=seed, gyro_bias_init=bias),
+            estimator=ComplementaryKFEstimator(params),
+            seed=seed,
+            scenario="P0_1_kf_5m_step",
+        )
+        step_eulers = np.degrees([quat_to_euler(q)[:2] for q in arch_step.series["q"]])
+        step_max_tilt_deg = float(np.max(np.abs(step_eulers)))
+        step_final_err_m = float(np.linalg.norm(arch_step.series["p"][-1] - p_target))
+
+        # Assert
+        assert att_rms_deg < 1.0
+        assert settled_max_tilt_deg < 2.0
+        assert step_max_tilt_deg < 40.0
+        assert step_final_err_m < 0.10
 
     def test_position_plot_renders_strictly_from_saved_log(
         self,

@@ -55,7 +55,9 @@ estimator:
   mahony_ki: 1.0                     # rad/s^2 (wn^2, eq:mahony)
   mahony_yaw_kp: 2.0                 # rad/s (external yaw fusion gain)
   mahony_accel_gate: 0.25            # fractional | ||f|| - g | / g gate
-  kf_accel_angle_std: 0.035          # rad (~2 deg accel-derived tilt std)
+  kf_accel_angle_density: 0.010      # rad/sqrt(Hz) (discrete std = density / sqrt(dt); wc ~ 0.8 rad/s)
+  kf_p0_angle: 1.0e-3                # rad^2 initial angle variance
+  kf_p0_bias: 1.0e-3                 # (rad/s)^2 initial gyro-bias variance
   pos_kf_accel_std: 0.50             # m/s^2 world-frame accel process std
   pos_aiding_jerk_std: 1.5           # m/s^3 kinematic accel-aiding process std
 
