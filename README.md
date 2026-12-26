@@ -29,13 +29,14 @@ Regenerate the M0 logs and figures (`runs/m0/figs/`):
 python -m quadpoc.analysis
 ```
 
-Run the Rust `#![no_std]` controller port and golden-trace replay tests:
+Run the Rust `#![no_std]` and C++17 (`-fno-exceptions -fno-rtti`) controller ports and golden-trace replay tests:
 
 ```bash
 python -m quadpoc.golden
 cargo test --manifest-path ports/rust/Cargo.toml
 cargo clippy --manifest-path ports/rust/Cargo.toml --all-targets -- -D warnings
 cargo fmt --manifest-path ports/rust/Cargo.toml --check
+make -C ports/cpp test
 ```
 
 Rebuild the theory PDF from LaTeX (needs XeLaTeX and Latin Modern fonts):
@@ -61,6 +62,7 @@ cd docs/theory && latexmk -xelatex main.tex
   - `analysis.py`: automatic 12/16-state hover linearisation, Routh/LQR checks, cascade Bode & margins, predicted-vs-simulated comparisons, log-only plots and 3-D animation.
   - `golden.py`: golden-trace CSV exporter (`golden_traces/`) and static config generator for embedded ports.
 - `ports/rust/`: `#![no_std]`, zero-allocation `f32` Rust port of the controller, mixer, and Mahony estimator verified against `golden_traces/`.
+- `ports/cpp/`: header-only C++17 (`-fno-exceptions -fno-rtti`, `float`) port verified against the same `golden_traces/`.
 - `tests/`: parametrised unit and analytic tests.
 
 ## Conventions
@@ -82,5 +84,5 @@ cd docs/theory && latexmk -xelatex main.tex
 - [x] **M4**: D filter, latency ring buffer, saturation and anti-windup, scenarios S6, S7, S8.
 - [x] **M5**: thrust-vector attitude reference, velocity and position loops, scenarios S3 and S4.
 - [x] **M6**: automatic linearisation, Bode plots, and predicted vs simulated step responses.
-- [x] **M7 (Rust)**: `#![no_std]` `f32` Rust port of controller, mixer, and estimator verified with golden-trace replay (C++ port next).
+- [x] **M7**: `#![no_std]` Rust and C++17 (`-fno-exceptions -fno-rtti`) ports of controller, mixer, and estimator verified with shared golden-trace replay.
 - [ ] **M8**: hardware parameter identification, test stand, first flights.
