@@ -30,7 +30,11 @@ std::optional<std::array<float, 4>> last_valid_omega = std::nullopt;
 
 // Inside the 1 kHz control ISR / task:
 const auto state = est.update(meas, p.rates.dt_imu);
-if (run_pos_100hz) {
+if (est.position_lost) {
+    // Position fix timed out: drop out of position hold, level attitude, and descend gently.
+    ctrl.q_ref = {1.0f, 0.0f, 0.0f, 0.0f};
+    ctrl.t_cmd = 0.9f * p.vehicle.hover_thrust();
+} else if (run_pos_100hz) {
     ctrl.update_position(state, p_ref, yaw_ref, p.rates.dt_position);
 }
 if (run_att_500hz) {
@@ -43,7 +47,7 @@ if (mix_out.valid) {
 }
 ctrl.notify_saturation(mix_out.saturated, mix_out.tau_achieved);
 
-// Outer supervisor inspects latched fault and position-loss flags:
+// Outer supervisor handles latched sensor/controller faults separately from position loss:
 if (est.fault_latched || ctrl.fault_latched() || !mix_out.valid) {
     // Transition flight mode / failsafe at supervisor layer.
 }

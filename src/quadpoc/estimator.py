@@ -415,6 +415,8 @@ class ComplementaryEstimator:
         self.fault_latched = False
         self.fault_count = 0
         self.aux_fault_count = 0
+        self._pos_age_s = 0.0
+        self.position_lost = False
         self._last_est = StateEstimate(
             p=np.zeros(3, dtype=np.float64),
             v=np.zeros(3, dtype=np.float64),
@@ -428,6 +430,8 @@ class ComplementaryEstimator:
         self.fault_latched = False
         self.fault_count = 0
         self.aux_fault_count = 0
+        self._pos_age_s = 0.0
+        self.position_lost = False
         if initial_state is None:
             self.roll_filter.reset(0.0)
             self.pitch_filter.reset(0.0)
@@ -479,7 +483,13 @@ class ComplementaryEstimator:
         a_world = quat_to_R(q_hat) @ meas.accel - self.params.vehicle.gravity * _E3
         self.pos_kf.predict(a_world, dt)
         if pos_meas is not None:
+            self._pos_age_s = 0.0
+            self.position_lost = False
             self.pos_kf.update_position(pos_meas)
+        else:
+            self._pos_age_s += dt
+            if self._pos_age_s > self.params.estimator.pos_aiding_timeout_s:
+                self.position_lost = True
         if vel_meas is not None:
             self.pos_kf.update_velocity(vel_meas)
 

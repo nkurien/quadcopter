@@ -456,6 +456,33 @@ class TestPositionAidingDropout:
         )
         assert not est.position_lost
 
+    def test_complementary_estimator_tracks_position_lost_flag(self, params: Params) -> None:
+        est = ComplementaryEstimator(params)
+        est.reset(RigidBodyState.hover())
+        for k in range(60):
+            est.update(
+                SensorMeasurement(
+                    t=k * 0.001,
+                    gyro=np.zeros(3),
+                    accel=np.array([0.0, 0.0, params.vehicle.gravity]),
+                    yaw=0.0,
+                    pos=None,
+                ),
+                0.001,
+            )
+        assert est.position_lost
+        est.update(
+            SensorMeasurement(
+                t=0.06,
+                gyro=np.zeros(3),
+                accel=np.array([0.0, 0.0, params.vehicle.gravity]),
+                yaw=0.0,
+                pos=np.zeros(3),
+            ),
+            0.001,
+        )
+        assert not est.position_lost
+
     @pytest.mark.parametrize("seed", [1, 3])
     def test_mahony_permanent_dropout_during_5m_step_does_not_flip(
         self,

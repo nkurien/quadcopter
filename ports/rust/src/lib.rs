@@ -32,7 +32,13 @@
 //!     vel: None,
 //! };
 //! let state = est.update(&meas, p.rates.dt_imu);
-//! ctrl.update_position(&state, [0.0, 0.0, 1.0], 0.0, p.rates.dt_position);
+//! if est.position_lost {
+//!     // Position fix timed out: drop out of position hold, level attitude, and descend gently.
+//!     ctrl.q_ref = [1.0, 0.0, 0.0, 0.0];
+//!     ctrl.t_cmd = 0.9 * p.vehicle.hover_thrust();
+//! } else {
+//!     ctrl.update_position(&state, [0.0, 0.0, 1.0], 0.0, p.rates.dt_position);
+//! }
 //! ctrl.update_attitude(&state, p.rates.dt_attitude);
 //! let tau = ctrl.update_rate(&state, p.rates.dt_imu);
 //! let out = mix_with_fallback(ctrl.t_cmd, tau, &p.vehicle, true, last_valid_omega);
