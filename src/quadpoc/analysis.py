@@ -1546,7 +1546,9 @@ def compare_log_with_linear(
         ref_rad = np.array([quat_to_euler(q)[0] for q in arch.series["q_ref"]], dtype=np.float64)
         step_idx = np.where(np.abs(ref_rad - ref_rad[0]) > 1e-9)[0]
         t_step = float(t[step_idx[0]]) if step_idx.size > 0 else 0.0
+        start_rad = float(sim_rad[0])
         target_rad = float(ref_rad[-1])
+        delta_rad = target_rad - start_rad
         t_lin, y_unit, _ = predict_roll_step_linear(
             params,
             t_end=max(t_end - t_step, 1e-6),
@@ -1556,14 +1558,15 @@ def compare_log_with_linear(
         )
         pred_rad = np.where(
             t >= t_step,
-            target_rad * np.interp(np.maximum(t - t_step, 0.0), t_lin, y_unit),
-            float(sim_rad[0]),
+            start_rad + delta_rad * np.interp(np.maximum(t - t_step, 0.0), t_lin, y_unit),
+            start_rad,
         )
         sim = np.degrees(sim_rad)
         pred = np.degrees(pred_rad)
+        start_deg = math.degrees(start_rad)
         target_deg = math.degrees(target_rad)
-        sim_m = measure_step_metrics(t, sim, target=target_deg, t_step=t_step)
-        pred_m = measure_step_metrics(t, pred, target=target_deg, t_step=t_step)
+        sim_m = measure_step_metrics(t, sim, target=target_deg, t_step=t_step, baseline=start_deg)
+        pred_m = measure_step_metrics(t, pred, target=target_deg, t_step=t_step, baseline=start_deg)
         unit_label = "deg"
         ylabel = "roll angle (deg)"
     elif kind == "position_step":

@@ -14,6 +14,7 @@ from collections.abc import Callable
 import dataclasses
 from dataclasses import dataclass
 import functools
+import importlib.metadata
 import json
 import math
 from pathlib import Path
@@ -71,9 +72,28 @@ __all__ = [
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
+def _is_quadpoc_repo(root: Path) -> bool:
+    return (
+        (root / ".git").exists()
+        and (root / "pyproject.toml").is_file()
+        and (root / "src" / "quadpoc" / "__init__.py").is_file()
+    )
+
+
+def _package_version_tag() -> str:
+    try:
+        return f"pkg-{importlib.metadata.version('quadpoc')}"
+    except importlib.metadata.PackageNotFoundError:
+        from quadpoc import __version__
+
+        return f"pkg-{__version__}"
+
+
 @functools.lru_cache(maxsize=1)
 def get_git_revision() -> str:
-    """Return short git commit hash anchored to repo root, with '-dirty' if modified."""
+    """Return short git commit hash for the quadpoc repo, or installed package version."""
+    if not _is_quadpoc_repo(_REPO_ROOT):
+        return _package_version_tag()
     try:
         rev = subprocess.check_output(
             ["git", "rev-parse", "--short", "HEAD"],
@@ -82,7 +102,7 @@ def get_git_revision() -> str:
             text=True,
         ).strip()
         if not rev:
-            return "untracked"
+            return _package_version_tag()
         status = subprocess.check_output(
             ["git", "status", "--porcelain", "--untracked-files=no"],
             cwd=_REPO_ROOT,
@@ -91,7 +111,7 @@ def get_git_revision() -> str:
         ).strip()
         return f"{rev}-dirty" if status else rev
     except Exception:
-        return "untracked"
+        return _package_version_tag()
 
 
 def _json_default(obj: Any) -> Any:
@@ -116,10 +136,17 @@ def _validate_sim_args(t_end: float, dt: float, latency_s: float = 0.0) -> None:
 def _sensor_metadata(sensors: SensorSuite | None) -> dict[str, Any] | None:
     if sensors is None:
         return None
+    sp = sensors.params.sensors
     return {
         "seed": int(sensors.seed),
         "gyro_bias_init": [float(x) for x in sensors.gyro_bias_init],
         "accel_bias_init": [float(x) for x in sensors.accel_bias_init],
+        "gyro_noise_density": float(sp.gyro_noise_density),
+        "gyro_bias_walk": float(sp.gyro_bias_walk),
+        "accel_noise_density": float(sp.accel_noise_density),
+        "pos_noise_std": float(sp.pos_noise_std),
+        "vel_noise_std": float(sp.vel_noise_std),
+        "yaw_noise_std": float(sp.yaw_noise_std),
         "sensor_latency_s": float(sensors.sensor_latency_s),
         "include_yaw_ref": bool(sensors.include_yaw_ref),
     }

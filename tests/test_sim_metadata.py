@@ -164,6 +164,49 @@ class TestReproducibleRunMetadata:
         assert rev == "abc1234-dirty"
         assert all(cwd is not None and Path(cwd) != tmp_path for _, cwd in calls)
 
+    def test_get_git_revision_returns_package_version_when_installed_in_other_repo(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import quadpoc.sim as sim_mod
+
+        # Simulate wheel installed in a venv inside an unrelated git repo
+        other_repo = tmp_path / "other_repo"
+        (other_repo / ".git").mkdir(parents=True)
+        fake_site_root = other_repo / ".venv" / "lib" / "python3.12"
+        fake_site_root.mkdir(parents=True)
+
+        def fail_if_git_called(*_args, **_kwargs):
+            raise AssertionError("git must not be called outside the quadpoc source checkout")
+
+        get_git_revision.cache_clear()  # type: ignore[attr-defined]
+        monkeypatch.setattr(sim_mod, "_REPO_ROOT", fake_site_root)
+        monkeypatch.setattr(subprocess, "check_output", fail_if_git_called)
+
+        rev = get_git_revision()
+        get_git_revision.cache_clear()  # type: ignore[attr-defined]
+
+        assert rev.startswith("pkg-")
+
+    def test_archive_logs_sensor_suite_own_noise_params(self, params: Params) -> None:
+        import dataclasses
+
+        custom_sens = dataclasses.replace(params.sensors, gyro_noise_density=0.05)
+        custom_params = dataclasses.replace(params, sensors=custom_sens)
+        suite = SensorSuite(custom_params, seed=5)
+        arch = run_sim(
+            params,
+            p_ref_fn=lambda _t: np.array([0.0, 0.0, 1.0]),
+            t_end=0.02,
+            sensors=suite,
+            estimator=MahonyEstimator(params),
+        )
+        assert arch.metadata["sensors"]["gyro_noise_density"] == pytest.approx(0.05)
+        assert arch.metadata["sensors"]["accel_noise_density"] == pytest.approx(
+            custom_sens.accel_noise_density
+        )
+
     def test_save_archive_guards_reserved_key_and_serializes_numpy_and_path(
         self,
         tmp_path: Path,

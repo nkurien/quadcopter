@@ -287,6 +287,49 @@ class TestAnalysisCorrectnessFixes:
         assert cmp_delayed.rms_err < 0.05
         assert cmp_no_i.rms_err < 0.05
 
+    def test_compare_log_handles_nonzero_starting_roll_and_step_to_zero(
+        self,
+        params: Params,
+        tmp_path: Path,
+    ) -> None:
+        from quadpoc.attitude import euler_to_quat
+        from quadpoc.dynamics import RigidBodyState
+
+        # Arrange: 5 deg -> 10 deg step, and 10 deg -> 0 deg step
+        q5 = euler_to_quat(math.radians(5.0), 0.0, 0.0)
+        q10 = euler_to_quat(math.radians(10.0), 0.0, 0.0)
+        q0 = np.array([1.0, 0.0, 0.0, 0.0])
+
+        log_5_to_10 = save_archive(
+            run_attitude_sim(
+                params,
+                q_ref_fn=lambda t: q10 if t >= 0.2 else q5,
+                t_end=1.2,
+                initial_state=RigidBodyState.hover(q=q5),
+            ),
+            tmp_path / "roll_5_to_10.npz",
+        )
+        log_10_to_0 = save_archive(
+            run_attitude_sim(
+                params,
+                q_ref_fn=lambda t: q0 if t >= 0.2 else q10,
+                t_end=1.2,
+                initial_state=RigidBodyState.hover(q=q10),
+            ),
+            tmp_path / "roll_10_to_0.npz",
+        )
+
+        # Act
+        cmp_up = compare_log_with_linear(log_5_to_10, params, kind="roll_step")
+        cmp_dn = compare_log_with_linear(log_10_to_0, params, kind="roll_step")
+
+        # Assert: both match linear prediction tightly without raising on 10 -> 0 deg
+        assert cmp_up.rms_err < 0.05
+        assert cmp_dn.rms_err < 0.05
+        assert cmp_up.sim_metrics is not None
+        assert cmp_dn.sim_metrics is not None
+        assert cmp_dn.sim_metrics.final_value == pytest.approx(0.0, abs=0.1)
+
     def test_design_rate_gain_measure_step_metrics_and_bode_margins_guards(self) -> None:
         # design_rate_gain rejects invalid inertia, negative lags, or zero total lag
         with pytest.raises(ValueError, match="inertia"):
