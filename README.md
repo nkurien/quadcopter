@@ -49,7 +49,7 @@ cd docs/theory && latexmk -xelatex main.tex
   - `estimator.py`: `PerfectEstimator`, `ComplementaryEstimator`, `MahonyEstimator` on `SO(3)`, two-state `ComplementaryKFEstimator`, and translational `(p, v)` Kalman filter.
   - `controllers.py`: single `PID` class, `AttitudeRateController`, `SingleLoopPDController`, thrust-vector law (`eq:Rdes`), and full 4-layer `CascadedController`.
   - `sim.py`: RK4 integrator, one-axis and full multi-rate 6-DOF simulators (`run_sim`), ring-buffer latency, scenarios S1-S8, `.npz` archive logging.
-  - `analysis.py`: Routh-Hurwitz bounds, double-integrator LQR, Bode margins, linear S2 predictor, log-only plots and 3-D animation.
+  - `analysis.py`: automatic 12/16-state hover linearisation, Routh/LQR checks, cascade Bode & margins, predicted-vs-simulated comparisons, log-only plots and 3-D animation.
 - `tests/`: parametrised unit and analytic tests.
 
 ## Conventions
@@ -70,6 +70,6 @@ cd docs/theory && latexmk -xelatex main.tex
 - [x] **M3**: noisy/biased IMU, complementary, Mahony, and 2-state Kalman filters, scenario S5.
 - [x] **M4**: D filter, latency ring buffer, saturation and anti-windup, scenarios S6, S7, S8.
 - [x] **M5**: thrust-vector attitude reference, velocity and position loops, scenarios S3 and S4.
-- [ ] **M6**: automatic linearisation, Bode plots, and predicted vs simulated step responses.
+- [x] **M6**: automatic linearisation, Bode plots, and predicted vs simulated step responses.
 - [ ] **M7**: C++ or Rust port of controller, mixer, and estimator verified with golden-trace replay.
 - [ ] **M8**: hardware parameter identification, test stand, first flights.
