@@ -20,11 +20,11 @@ from scipy import signal
 from scipy.linalg import solve_continuous_are
 from scipy.optimize import brentq
 
-from quadpoc.attitude import quat_to_euler, quat_to_R
+from quadpoc.attitude import body_omega_to_euler_rates, euler_to_quat, quat_to_euler, quat_to_R
 from quadpoc.controllers import PID, PIDConfig
-from quadpoc.dynamics import RigidBodyState, step_rigid_body
+from quadpoc.dynamics import RigidBodyState, f, step_rigid_body
 from quadpoc.mixer import mix
-from quadpoc.motor import MotorBank
+from quadpoc.motor import MotorBank, rotor_thrusts, thrusts_to_wrench
 from quadpoc.params import Params, load_params
 from quadpoc.sim import (
     DelayBuffer,
@@ -967,6 +967,669 @@ def reproduce_m5_outputs(
         "s4_log": s4_log,
         "s3_plot": s3_plot,
         "s4_plot": s4_plot,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Milestone M6: Automatic linearisation, cascade Bode, predicted vs simulated
+# ---------------------------------------------------------------------------
+
+STATE_NAMES_12 = (
+    "px",
+    "py",
+    "pz",
+    "vx",
+    "vy",
+    "vz",
+    "phi",
+    "theta",
+    "psi",
+    "p",
+    "q",
+    "r",
+)
+MOTOR_STATE_NAMES_4 = ("omega1", "omega2", "omega3", "omega4")
+INPUT_NAMES_4 = ("T", "tau_x", "tau_y", "tau_z")
+
+
+@dataclass(frozen=True)
+class LinearModel:
+    """Continuous-time state-space linearisation x_dot = A dx + B du about trim."""
+
+    A: np.ndarray
+    B: np.ndarray
+    state_names: tuple[str, ...]
+    input_names: tuple[str, ...]
+    x0: np.ndarray
+    u0: np.ndarray
+
+    def eigenvalues(self) -> np.ndarray:
+        """Return eigenvalues (poles) of the open-loop state matrix A."""
+        return np.linalg.eigvals(self.A)
+
+    def siso_tf(self, state_idx: int, input_idx: int) -> signal.TransferFunction:
+        """Extract SISO transfer function from input ``input_idx`` to state ``state_idx``."""
+        c_row = np.zeros((1, self.A.shape[0]), dtype=np.float64)
+        c_row[0, state_idx] = 1.0
+        d_mat = np.zeros((1, self.B.shape[1]), dtype=np.float64)
+        num, den = signal.ss2tf(self.A, self.B, c_row, d_mat, input=input_idx)
+        # Strip numerical noise and leading zeros so TransferFunction stays well-conditioned
+        num_clean = np.trim_zeros(np.where(np.abs(num[0]) < 1e-12, 0.0, num[0]), "f")
+        den_clean = np.trim_zeros(np.where(np.abs(den) < 1e-12, 0.0, den), "f")
+        if num_clean.size == 0:
+            num_clean = np.array([0.0], dtype=np.float64)
+        return signal.TransferFunction(num_clean, den_clean)
+
+
+def _eval_rigid_body_12(x12: np.ndarray, u4: np.ndarray, params: Params) -> np.ndarray:
+    """Evaluate 12-state Euler-tangent rigid-body derivative from nonlinear dynamics.f."""
+    phi, theta, psi = float(x12[6]), float(x12[7]), float(x12[8])
+    q = euler_to_quat(phi, theta, psi)
+    state = RigidBodyState(
+        p=x12[0:3].copy(),
+        v=x12[3:6].copy(),
+        q=q,
+        omega=x12[9:12].copy(),
+    )
+    x_dot_13 = f(state, float(u4[0]), u4[1:4], params)
+    euler_dot = body_omega_to_euler_rates(phi, theta, state.omega)
+    return np.concatenate((x_dot_13[0:3], x_dot_13[3:6], euler_dot, x_dot_13[10:13]))
+
+
+def _finite_diff_jacobian(
+    func,
+    x0: np.ndarray,
+    u0: np.ndarray,
+    eps: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Central finite-difference Jacobians (A, B) of func(x, u) about (x0, u0)."""
+    nx = x0.size
+    nu = u0.size
+    A = np.zeros((nx, nx), dtype=np.float64)
+    B = np.zeros((nx, nu), dtype=np.float64)
+    for j in range(nx):
+        dx = np.zeros(nx, dtype=np.float64)
+        dx[j] = eps
+        A[:, j] = (func(x0 + dx, u0) - func(x0 - dx, u0)) / (2.0 * eps)
+    for j in range(nu):
+        du = np.zeros(nu, dtype=np.float64)
+        du[j] = eps
+        B[:, j] = (func(x0, u0 + du) - func(x0, u0 - du)) / (2.0 * eps)
+    return A, B
+
+
+def linearise_hover(
+    params: Params,
+    *,
+    yaw0: float = 0.0,
+    eps: float = 1e-6,
+) -> LinearModel:
+    """Numerically linearise the 6-DOF nonlinear rigid-body plant about hover (eq:lin_tf).
+
+    State: [px, py, pz, vx, vy, vz, phi, theta, psi, p, q, r].
+    Input: [T, tau_x, tau_y, tau_z].
+    """
+    x0 = np.zeros(12, dtype=np.float64)
+    x0[8] = float(yaw0)
+    u0 = np.array([params.vehicle.hover_thrust, 0.0, 0.0, 0.0], dtype=np.float64)
+
+    A, B = _finite_diff_jacobian(
+        lambda x, u: _eval_rigid_body_12(x, u, params),
+        x0,
+        u0,
+        eps,
+    )
+    return LinearModel(
+        A=A,
+        B=B,
+        state_names=STATE_NAMES_12,
+        input_names=INPUT_NAMES_4,
+        x0=x0,
+        u0=u0,
+    )
+
+
+def linearise_hover_with_motors(
+    params: Params,
+    *,
+    yaw0: float = 0.0,
+    eps: float = 1e-5,
+) -> LinearModel:
+    """Numerically linearise the coupled 16-state (rigid body + 4 motors) plant about hover.
+
+    State: [x_12, omega_1..omega_4].
+    Input: commanded wrench [T_cmd, tau_x_cmd, tau_y_cmd, tau_z_cmd] routed through ``mix``.
+    """
+    veh = params.vehicle
+    if veh.tau_m <= 0.0:
+        raise ValueError("linearise_hover_with_motors requires tau_m > 0")
+
+    x0 = np.zeros(16, dtype=np.float64)
+    x0[8] = float(yaw0)
+    x0[12:16] = veh.omega_hover
+    u0 = np.array([veh.hover_thrust, 0.0, 0.0, 0.0], dtype=np.float64)
+
+    def coupled_rhs(x16: np.ndarray, u4_cmd: np.ndarray) -> np.ndarray:
+        omega_rot = x16[12:16]
+        thrusts = rotor_thrusts(omega_rot, veh)
+        T_act, tau_act = thrusts_to_wrench(thrusts, veh)
+        x12_dot = _eval_rigid_body_12(
+            x16[:12],
+            np.array([T_act, tau_act[0], tau_act[1], tau_act[2]], dtype=np.float64),
+            params,
+        )
+        omega_cmd = mix(float(u4_cmd[0]), u4_cmd[1:4], veh).omega_cmd
+        omega_dot = (omega_cmd - omega_rot) / veh.tau_m
+        return np.concatenate((x12_dot, omega_dot))
+
+    A, B = _finite_diff_jacobian(coupled_rhs, x0, u0, eps)
+    return LinearModel(
+        A=A,
+        B=B,
+        state_names=STATE_NAMES_12 + MOTOR_STATE_NAMES_4,
+        input_names=INPUT_NAMES_4,
+        x0=x0,
+        u0=u0,
+    )
+
+
+@dataclass(frozen=True)
+class LoopAnalysis:
+    """Open-loop frequency response and stability margins for one cascade layer."""
+
+    name: str
+    omega: np.ndarray
+    l_jw: np.ndarray
+    margins: BodeMargins
+
+
+@dataclass(frozen=True)
+class CascadeReport:
+    """Complete frequency-domain analysis across all cascade loops (ch08, ch09)."""
+
+    loops: dict[str, LoopAnalysis]
+    bandwidth_ratios: dict[str, float]
+
+
+def _rate_controller_jw(
+    s: np.ndarray,
+    kp: float,
+    ki: float,
+    kd: float,
+    d_cutoff_hz: float,
+) -> np.ndarray:
+    """Frequency response C_rate(jw) of the rate PID with first-order D filter."""
+    c = np.full_like(s, kp, dtype=np.complex128)
+    if ki != 0.0:
+        c = c + ki / s
+    if kd != 0.0:
+        if d_cutoff_hz > 0.0:
+            tau_f = 1.0 / (2.0 * math.pi * d_cutoff_hz)
+            c = c + (kd * s) / (1.0 + tau_f * s)
+        else:
+            c = c + kd * s
+    return c
+
+
+def analyze_cascade_loops(
+    params: Params,
+    *,
+    w_min: float = 0.05,
+    w_max: float = 1000.0,
+    n_points: int = 2000,
+    include_rate_integrator: bool = True,
+    latency_s: float | None = None,
+) -> CascadeReport:
+    """Compute open-loop Bode responses, margins, and bandwidth ratios across all cascade layers."""
+    veh = params.vehicle
+    gains = params.gains
+    td = params.rates.latency_s if latency_s is None else float(latency_s)
+    omega = np.logspace(math.log10(w_min), math.log10(w_max), n_points)
+    s = 1j * omega
+    act = np.exp(-s * td) / (veh.tau_m * s + 1.0)
+
+    # 1. Rate loops (roll/pitch and yaw)
+    ki_roll = gains.rate.ki[0] if include_rate_integrator else 0.0
+    ki_yaw = gains.rate.ki[2] if include_rate_integrator else 0.0
+    c_rate_roll = _rate_controller_jw(
+        s, gains.rate.kp[0], ki_roll, gains.rate.kd[0], gains.rate.d_cutoff_hz
+    )
+    c_rate_yaw = _rate_controller_jw(
+        s, gains.rate.kp[2], ki_yaw, gains.rate.kd[2], gains.rate.d_cutoff_hz
+    )
+    l_rate_roll = c_rate_roll * (1.0 / (veh.j_xx * s)) * act
+    l_rate_yaw = c_rate_yaw * (1.0 / (veh.j_zz * s)) * act
+    t_rate_roll = l_rate_roll / (1.0 + l_rate_roll)
+    t_rate_yaw = l_rate_yaw / (1.0 + l_rate_yaw)
+
+    # 2. Attitude loops (roll/pitch and yaw)
+    l_att_roll = (gains.attitude.kp[0] / s) * t_rate_roll
+    l_att_yaw = (gains.attitude.kp[2] / s) * t_rate_yaw
+    t_att_roll = l_att_roll / (1.0 + l_att_roll)
+
+    # 3. Velocity loops (horizontal via attitude; vertical direct through thrust)
+    drag_pole = veh.drag_coeff / veh.mass
+    v_plant = 1.0 / (s + drag_pole)
+    c_vel_xy = gains.velocity.kp[0] + gains.velocity.ki[0] / s
+    c_vel_z = gains.velocity.kp[2] + gains.velocity.ki[2] / s
+    l_vel_xy = c_vel_xy * v_plant * t_att_roll
+    l_vel_z = c_vel_z * v_plant * act
+    t_vel_xy = l_vel_xy / (1.0 + l_vel_xy)
+    t_vel_z = l_vel_z / (1.0 + l_vel_z)
+
+    # 4. Position loops (horizontal and vertical)
+    l_pos_xy = (gains.position.kp[0] / s) * t_vel_xy
+    l_pos_z = (gains.position.kp[2] / s) * t_vel_z
+
+    raw_loops = {
+        "rate_roll": l_rate_roll,
+        "rate_yaw": l_rate_yaw,
+        "attitude_roll": l_att_roll,
+        "attitude_yaw": l_att_yaw,
+        "velocity_xy": l_vel_xy,
+        "velocity_z": l_vel_z,
+        "position_xy": l_pos_xy,
+        "position_z": l_pos_z,
+    }
+    loops = {
+        name: LoopAnalysis(name=name, omega=omega, l_jw=resp, margins=bode_margins(omega, resp))
+        for name, resp in raw_loops.items()
+    }
+
+    def _ratio(outer: str, inner: str) -> float:
+        w_out = loops[outer].margins.wc
+        w_in = loops[inner].margins.wc
+        if w_out is None or w_in is None or w_in == 0.0:
+            return math.nan
+        return float(w_out / w_in)
+
+    ratios = {
+        "attitude_roll/rate_roll": _ratio("attitude_roll", "rate_roll"),
+        "attitude_yaw/rate_yaw": _ratio("attitude_yaw", "rate_yaw"),
+        "velocity_xy/attitude_roll": _ratio("velocity_xy", "attitude_roll"),
+        "position_xy/velocity_xy": _ratio("position_xy", "velocity_xy"),
+        "position_z/velocity_z": _ratio("position_z", "velocity_z"),
+    }
+    return CascadeReport(loops=loops, bandwidth_ratios=ratios)
+
+
+def save_cascade_report_archive(
+    report: CascadeReport,
+    params: Params,
+    path: Path | str,
+    *,
+    seed: int = 0,
+) -> Path:
+    """Save a CascadeReport into a reproducible .npz archive for log-only plotting."""
+    first = next(iter(report.loops.values()))
+    series: dict[str, np.ndarray] = {"omega": first.omega}
+    margins_meta: dict[str, dict[str, float | None]] = {}
+    for name, loop in report.loops.items():
+        mag_db = 20.0 * np.log10(np.abs(loop.l_jw))
+        phase_deg = np.degrees(np.unwrap(np.angle(loop.l_jw)))
+        while phase_deg[0] > 0.0:
+            phase_deg -= 360.0
+        series[f"{name}_mag_db"] = mag_db
+        series[f"{name}_phase_deg"] = phase_deg
+        margins_meta[name] = {
+            "wc": loop.margins.wc,
+            "pm_deg": loop.margins.pm_deg,
+            "wpc": loop.margins.wpc,
+            "gm_db": loop.margins.gm_db,
+        }
+
+    metadata: dict[str, Any] = {
+        "scenario": "m6_cascade_bode",
+        "seed": int(seed),
+        "git_revision": get_git_revision(),
+        "margins": margins_meta,
+        "bandwidth_ratios": report.bandwidth_ratios,
+        "config": params.to_dict(),
+    }
+    return save_archive(RunArchive(metadata=metadata, series=series), path)
+
+
+def plot_cascade_bode_from_log(log_path: Path | str, out_path: Path | str) -> Path:
+    """Plot multi-loop cascade Bode diagram strictly from a saved CascadeReport archive."""
+    plt = _configure_matplotlib()
+    palette = [
+        ("rate_roll", "Rate (roll/pitch)", "#2a78d6", "-"),
+        ("attitude_roll", "Attitude (roll/pitch)", "#1baf7a", "-"),
+        ("velocity_xy", "Velocity (xy)", "#eb6834", "--"),
+        ("position_xy", "Position (xy)", "#6250d6", "-."),
+    ]
+    arch = load_archive(log_path)
+    w = arch.series["omega"]
+    margins = arch.metadata["margins"]
+
+    fig, ax = plt.subplots(2, 1, figsize=(6.5, 4.4), sharex=True)
+    for key, label, color, ls in palette:
+        m = margins[key]
+        wc = m["wc"]
+        pm = m["pm_deg"]
+        suffix = f" (wc={wc:.2f}, PM={pm:.0f} deg)" if wc is not None and pm is not None else ""
+        ax[0].semilogx(w, arch.series[f"{key}_mag_db"], color=color, ls=ls, label=label + suffix)
+        ax[1].semilogx(w, arch.series[f"{key}_phase_deg"], color=color, ls=ls)
+        if wc is not None:
+            ax[0].plot([wc], [0.0], "o", color=color, ms=3.5)
+
+    ax[0].axhline(0.0, color="k", lw=0.6)
+    ax[0].set_ylim(-50, 50)
+    ax[0].set_ylabel("magnitude (dB)")
+    ax[0].legend(frameon=False, fontsize=7, loc="upper right")
+
+    ax[1].axhline(-180.0, color="k", lw=0.6)
+    ax[1].set_ylim(-240, -60)
+    ax[1].set_ylabel("phase (deg)")
+    ax[1].set_xlabel("frequency (rad/s)")
+
+    out = Path(out_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    fig.tight_layout()
+    fig.savefig(out)
+    plt.close(fig)
+    return out
+
+
+def _pade22(td: float) -> tuple[np.ndarray, np.ndarray]:
+    """Return (num, den) of the (2, 2) Pade approximation for exp(-s * td)."""
+    if td <= 0.0:
+        return np.array([1.0], dtype=np.float64), np.array([1.0], dtype=np.float64)
+    return (
+        np.array([td**2 / 12.0, -td / 2.0, 1.0], dtype=np.float64),
+        np.array([td**2 / 12.0, td / 2.0, 1.0], dtype=np.float64),
+    )
+
+
+def _closed_loop_tf(
+    num_l: np.ndarray,
+    den_l: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Close unity negative feedback: T = L / (1 + L) = num_l / (den_l + num_l)."""
+    return num_l, np.polyadd(den_l, num_l)
+
+
+def predict_position_step_linear(
+    params: Params,
+    *,
+    axis: str = "x",
+    t_end: float = 12.0,
+    n_points: int = 2401,
+    include_rate_integrator: bool = True,
+    latency_s: float | None = None,
+) -> tuple[np.ndarray, np.ndarray, StepMetrics]:
+    """Predict unit position-step response from the linearised 4-layer cascade (M6)."""
+    if axis not in ("x", "y", "z"):
+        raise ValueError(f"axis must be 'x', 'y', or 'z', got {axis}")
+    veh = params.vehicle
+    gains = params.gains
+    td = params.rates.latency_s if latency_s is None else float(latency_s)
+    num_d, den_d = _pade22(td)
+    drag_pole = veh.drag_coeff / veh.mass
+
+    if axis in ("x", "y"):
+        idx = 0 if axis == "x" else 1
+        j_rot = veh.j_yy if axis == "x" else veh.j_xx
+        kw = gains.rate.kp[1 if axis == "x" else 0]
+        kiw = gains.rate.ki[1 if axis == "x" else 0] if include_rate_integrator else 0.0
+        k_att = gains.attitude.kp[1 if axis == "x" else 0]
+
+        den_p = np.polymul(np.array([j_rot * veh.tau_m, j_rot, 0.0]), den_d)
+        num_c = np.array([kw, kiw]) if kiw > 0.0 else np.array([kw])
+        den_c = np.array([1.0, 0.0]) if kiw > 0.0 else np.array([1.0])
+        num_t_rate, den_t_rate = _closed_loop_tf(
+            np.polymul(num_c, num_d),
+            np.polymul(den_c, den_p),
+        )
+        num_t_att, den_t_att = _closed_loop_tf(
+            k_att * num_t_rate,
+            np.polymul(np.array([1.0, 0.0]), den_t_rate),
+        )
+        # Velocity loop: a_des -> v via T_att / (s + c_d/m)
+        num_c_vel = np.array([gains.velocity.kp[idx], gains.velocity.ki[idx]])
+        den_c_vel = np.array([1.0, 0.0])
+        num_l_vel = np.polymul(num_c_vel, num_t_att)
+        den_l_vel = np.polymul(np.polymul(den_c_vel, np.array([1.0, drag_pole])), den_t_att)
+        num_t_vel, den_t_vel = _closed_loop_tf(num_l_vel, den_l_vel)
+        k_pp = gains.position.kp[idx]
+    else:
+        # Vertical velocity loop: a_z_des -> v_z via motor lag + delay / (s + c_d/m)
+        num_c_vel = np.array([gains.velocity.kp[2], gains.velocity.ki[2]])
+        den_c_vel = np.array([1.0, 0.0])
+        den_act = np.polymul(np.array([veh.tau_m, 1.0]), den_d)
+        num_l_vel = np.polymul(num_c_vel, num_d)
+        den_l_vel = np.polymul(np.polymul(den_c_vel, np.array([1.0, drag_pole])), den_act)
+        num_t_vel, den_t_vel = _closed_loop_tf(num_l_vel, den_l_vel)
+        k_pp = gains.position.kp[2]
+
+    num_t_pos, den_t_pos = _closed_loop_tf(
+        k_pp * num_t_vel,
+        np.polymul(np.array([1.0, 0.0]), den_t_vel),
+    )
+    sys = signal.TransferFunction(num_t_pos, den_t_pos)
+    tt = np.linspace(0.0, t_end, n_points)
+    t_out, y_out = signal.step(sys, T=tt)
+    return t_out, y_out, measure_step_metrics(t_out, y_out, target=1.0)
+
+
+def predict_gust_response_linear(
+    params: Params,
+    *,
+    gust_fraction: float = 0.10,
+    gust_time: float = 5.0,
+    t_end: float = 28.0,
+    n_points: int = 2801,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Predict lateral position error y(t) under a step lateral gust of ``gust_fraction * m g``."""
+    g = params.vehicle.gravity
+    kpp = params.gains.position.kp[1]
+    kvp = params.gains.velocity.kp[1]
+    kvi = params.gains.velocity.ki[1]
+    drag_pole = params.vehicle.drag_coeff / params.vehicle.mass
+
+    # Y(s) / D(s) = s / (s^3 + (kvp + c_d/m) s^2 + (kvp*kpp + kvi) s + kvi*kpp)
+    # Step disturbance D(s) = (gust_fraction * g) / s => impulse of (gust_fraction * g) / den(s)
+    den = np.array([1.0, kvp + drag_pole, kvp * kpp + kvi, kvi * kpp], dtype=np.float64)
+    sys = signal.TransferFunction([gust_fraction * g], den)
+
+    t_out = np.linspace(0.0, t_end, n_points)
+    y_out = np.zeros_like(t_out)
+    mask = t_out >= gust_time
+    t_rel = t_out[mask] - gust_time
+    _, y_rel = signal.impulse(sys, T=t_rel)
+    y_out[mask] = y_rel
+    return t_out, y_out
+
+
+@dataclass(frozen=True)
+class StepComparison:
+    """Comparison of a simulated RunArchive trace against its linear-model prediction."""
+
+    kind: str
+    t: np.ndarray
+    sim: np.ndarray
+    pred: np.ndarray
+    unit_label: str
+    ylabel: str
+    sim_metrics: StepMetrics | None
+    pred_metrics: StepMetrics | None
+    max_abs_err: float
+    rms_err: float
+
+
+def compare_log_with_linear(
+    log_path: Path | str,
+    params: Params,
+    *,
+    kind: str,
+    include_rate_integrator: bool = True,
+    axis: str = "x",
+    gust_fraction: float = 0.10,
+    gust_time: float = 5.0,
+) -> StepComparison:
+    """Compare a saved 6-DOF RunArchive against its analytic/linear prediction (M6)."""
+    arch = load_archive(log_path)
+    t = arch.series["t"]
+    t_end = float(t[-1])
+
+    if kind == "roll_step":
+        sim_rad = np.array([quat_to_euler(q)[0] for q in arch.series["q"]], dtype=np.float64)
+        ref_rad = np.array([quat_to_euler(q)[0] for q in arch.series["q_ref"]], dtype=np.float64)
+        target_rad = float(ref_rad[-1])
+        t_lin, y_unit, _ = predict_roll_step_linear(
+            params,
+            t_end=t_end,
+            n_points=max(2001, t.size),
+            include_rate_integrator=include_rate_integrator,
+            latency_s=float(arch.metadata.get("latency_s", params.rates.latency_s)),
+        )
+        pred_rad = target_rad * np.interp(t, t_lin, y_unit)
+        sim = np.degrees(sim_rad)
+        pred = np.degrees(pred_rad)
+        target_deg = math.degrees(target_rad)
+        sim_m = measure_step_metrics(t, sim, target=target_deg)
+        pred_m = measure_step_metrics(t, pred, target=target_deg)
+        unit_label = "deg"
+        ylabel = "roll angle (deg)"
+    elif kind == "position_step":
+        idx = {"x": 0, "y": 1, "z": 2}[axis]
+        p0 = float(arch.series["p"][0, idx])
+        target = float(arch.series["p_ref"][-1, idx] - p0)
+        sim = arch.series["p"][:, idx] - p0
+        t_lin, y_unit, _ = predict_position_step_linear(
+            params,
+            axis=axis,
+            t_end=t_end,
+            n_points=max(2001, t.size),
+            include_rate_integrator=include_rate_integrator,
+            latency_s=float(arch.metadata.get("latency_s", params.rates.latency_s)),
+        )
+        pred = target * np.interp(t, t_lin, y_unit)
+        sim_m = measure_step_metrics(t, sim, target=target)
+        pred_m = measure_step_metrics(t, pred, target=target)
+        unit_label = "m"
+        ylabel = f"{axis} displacement (m)"
+    elif kind == "lateral_gust":
+        p0_y = float(arch.series["p"][0, 1])
+        sim = arch.series["p"][:, 1] - p0_y
+        t_lin, y_lin = predict_gust_response_linear(
+            params,
+            gust_fraction=gust_fraction,
+            gust_time=gust_time,
+            t_end=t_end,
+            n_points=max(2001, t.size),
+        )
+        pred = np.interp(t, t_lin, y_lin)
+        sim_m = None
+        pred_m = None
+        unit_label = "m"
+        ylabel = "lateral error y (m)"
+    else:
+        raise ValueError(f"Unsupported comparison kind: {kind}")
+
+    residual = sim - pred
+    return StepComparison(
+        kind=kind,
+        t=t,
+        sim=sim,
+        pred=pred,
+        unit_label=unit_label,
+        ylabel=ylabel,
+        sim_metrics=sim_m,
+        pred_metrics=pred_m,
+        max_abs_err=float(np.max(np.abs(residual))),
+        rms_err=float(np.sqrt(np.mean(residual**2))),
+    )
+
+
+def plot_comparison_from_log(
+    log_path: Path | str,
+    params: Params,
+    out_path: Path | str,
+    *,
+    kind: str,
+    include_rate_integrator: bool = True,
+    axis: str = "x",
+    gust_fraction: float = 0.10,
+    gust_time: float = 5.0,
+) -> Path:
+    """Plot nonlinear 6-DOF log against linear-model prediction strictly from a saved archive."""
+    plt = _configure_matplotlib()
+    blue, orange, gray = "#2a78d6", "#eb6834", "#898781"
+
+    cmp = compare_log_with_linear(
+        log_path,
+        params,
+        kind=kind,
+        include_rate_integrator=include_rate_integrator,
+        axis=axis,
+        gust_fraction=gust_fraction,
+        gust_time=gust_time,
+    )
+
+    fig, ax = plt.subplots(2, 1, figsize=(6.3, 4.0), sharex=True, height_ratios=[2.2, 1.0])
+    ax[0].plot(cmp.t, cmp.sim, color=blue, label="6-DOF nonlinear sim")
+    ax[0].plot(cmp.t, cmp.pred, color=orange, ls="--", label="linear prediction")
+    ax[0].set_ylabel(cmp.ylabel)
+    ax[0].legend(frameon=False, loc="best")
+    ax[0].set_title(f"{kind} | RMS diff = {cmp.rms_err:.4f} {cmp.unit_label}")
+
+    ax[1].plot(cmp.t, cmp.sim - cmp.pred, color=gray, lw=1.2)
+    ax[1].axhline(0.0, color="k", lw=0.6)
+    ax[1].set_ylabel(f"residual ({cmp.unit_label})")
+    ax[1].set_xlabel("time (s)")
+
+    out = Path(out_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    fig.tight_layout()
+    fig.savefig(out)
+    plt.close(fig)
+    return out
+
+
+def reproduce_m6_outputs(
+    params: Params | None = None,
+    out_dir: Path | str = "runs/m6",
+    seed: int = 0,
+) -> dict[str, Path]:
+    """Generate M6 cascade Bode and predicted-vs-simulated comparison plots from saved logs."""
+    p = load_params() if params is None else params
+    root = Path(out_dir)
+    log_dir = root / "logs"
+    fig_dir = root / "figs"
+
+    report = analyze_cascade_loops(p)
+    bode_log = save_cascade_report_archive(report, p, log_dir / "cascade_bode.npz", seed=seed)
+    bode_fig = plot_cascade_bode_from_log(bode_log, fig_dir / "cascade_bode.pdf")
+
+    s2_log = save_archive(run_scenario_s2(p, seed=seed), log_dir / "s2_roll_step.npz")
+    s3_log = save_archive(run_scenario_s3(p, seed=seed), log_dir / "s3_position_step.npz")
+    s4_log = save_archive(
+        run_scenario_s4(p, t_end=28.0, seed=seed),
+        log_dir / "s4_lateral_gust.npz",
+    )
+
+    s2_cmp = plot_comparison_from_log(
+        s2_log, p, fig_dir / "compare_s2_roll_step.pdf", kind="roll_step"
+    )
+    s3_cmp = plot_comparison_from_log(
+        s3_log,
+        p,
+        fig_dir / "compare_s3_position_step.pdf",
+        kind="position_step",
+    )
+    s4_cmp = plot_comparison_from_log(
+        s4_log,
+        p,
+        fig_dir / "compare_s4_lateral_gust.pdf",
+        kind="lateral_gust",
+    )
+    return {
+        "bode_log": bode_log,
+        "bode_fig": bode_fig,
+        "s2_cmp": s2_cmp,
+        "s3_cmp": s3_cmp,
+        "s4_cmp": s4_cmp,
     }
 
 
