@@ -76,20 +76,29 @@ def measure_step_metrics(
     *,
     t_step: float = 0.0,
     band: float = 0.02,
+    baseline: float = 0.0,
 ) -> StepMetrics:
     """Measure overshoot fraction and settling time (within ``band`` of target) after ``t_step``."""
-    if target == 0.0:
-        raise ValueError("target must be non-zero to compute relative overshoot and settling")
-    mask = t >= t_step
-    t_s = np.asarray(t[mask], dtype=np.float64) - t_step
-    y_s = np.asarray(y[mask], dtype=np.float64)
+    t_arr = np.asarray(t, dtype=np.float64)
+    y_arr = np.asarray(y, dtype=np.float64)
+    if t_arr.size == 0 or t_arr.size != y_arr.size:
+        raise ValueError("t and y must be non-empty arrays of equal length")
+    delta = float(target) - float(baseline)
+    if delta == 0.0:
+        raise ValueError("target - baseline must be non-zero to compute overshoot and settling")
+    mask = t_arr >= t_step
+    t_s = t_arr[mask] - t_step
+    y_s = y_arr[mask]
+    if t_s.size == 0:
+        raise ValueError(f"No samples at or after t_step={t_step} (max t={float(t_arr[-1])})")
 
-    sign = 1.0 if target > 0.0 else -1.0
-    mag = abs(target)
-    peak = float(np.max(sign * y_s))
+    y_rel = y_s - float(baseline)
+    sign = 1.0 if delta > 0.0 else -1.0
+    mag = abs(delta)
+    peak = float(np.max(sign * y_rel))
     overshoot = (peak - mag) / mag
 
-    outside = np.where(np.abs(y_s - target) > band * mag)[0]
+    outside = np.where(np.abs(y_rel - delta) > band * mag)[0]
     if outside.size == 0:
         ts = 0.0
     elif int(outside[-1]) + 1 < t_s.size:
@@ -98,6 +107,42 @@ def measure_step_metrics(
         ts = math.inf
 
     return StepMetrics(overshoot=overshoot, settling_time_2pct=ts, final_value=float(y_s[-1]))
+
+
+def _rate_closed_loop_tf(
+    j_rot: float,
+    tau_m: float,
+    td: float,
+    kp: float,
+    ki: float,
+    kd: float,
+    d_cutoff_hz: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Closed-loop rate TF Omega(s)/Omega_ref(s) with lag, delay, and D-on-measurement."""
+    num_d, den_d = _pade22(td)
+    den_p = np.polymul(np.array([j_rot * tau_m, j_rot, 0.0], dtype=np.float64), den_d)
+
+    den_int = (
+        np.array([1.0, 0.0], dtype=np.float64) if ki > 0.0 else np.array([1.0], dtype=np.float64)
+    )
+    if kd > 0.0 and d_cutoff_hz > 0.0:
+        tau_f = 1.0 / (2.0 * math.pi * d_cutoff_hz)
+        den_flt = np.array([tau_f, 1.0], dtype=np.float64)
+    else:
+        den_flt = np.array([1.0], dtype=np.float64)
+
+    den_c = np.polymul(den_int, den_flt)
+    num_pi = np.array([kp, ki], dtype=np.float64) if ki > 0.0 else np.array([kp], dtype=np.float64)
+    num_ff = np.polymul(num_pi, den_flt)
+    if kd > 0.0:
+        num_d_term = np.polymul(np.array([kd, 0.0], dtype=np.float64), den_int)
+        num_fb = np.polyadd(num_ff, num_d_term)
+    else:
+        num_fb = num_ff
+
+    num_t = np.polymul(num_ff, num_d)
+    den_t = np.polyadd(np.polymul(den_c, den_p), np.polymul(num_fb, num_d))
+    return num_t, den_t
 
 
 def predict_roll_step_linear(
@@ -112,7 +157,7 @@ def predict_roll_step_linear(
 
     Models the cascaded roll loop (ch09_tuning.tex):
         rate plant: 1 / (J_xx s (tau_m s + 1)) * Pade(T_d)
-        rate ctrl:  K_omega (+ K_i_omega / s if ``include_rate_integrator``)
+        rate ctrl:  K_omega (+ K_i_omega / s if ``include_rate_integrator``) + filtered D-on-meas
         att ctrl:   K_phi / s
     """
     veh = params.vehicle
@@ -122,26 +167,14 @@ def predict_roll_step_linear(
     td = params.rates.latency_s if latency_s is None else float(latency_s)
     kw = gains.rate.kp[0]
     kiw = gains.rate.ki[0] if include_rate_integrator else 0.0
+    kdw = gains.rate.kd[0]
     k_phi = gains.attitude.kp[0]
 
-    # (2, 2) Pade approximation for exp(-s * T_d)
-    if td > 0.0:
-        num_d = np.array([td**2 / 12.0, -td / 2.0, 1.0], dtype=np.float64)
-        den_d = np.array([td**2 / 12.0, td / 2.0, 1.0], dtype=np.float64)
-    else:
-        num_d = np.array([1.0], dtype=np.float64)
-        den_d = np.array([1.0], dtype=np.float64)
-
-    den_plant = np.polymul(np.array([j_xx * tau_m, j_xx, 0.0], dtype=np.float64), den_d)
-    num_ctrl = np.array([kw, kiw], dtype=np.float64) if kiw > 0.0 else np.array([kw])
-    den_ctrl = np.array([1.0, 0.0], dtype=np.float64) if kiw > 0.0 else np.array([1.0])
-
-    num_l_in = np.polymul(num_ctrl, num_d)
-    den_l_in = np.polymul(den_ctrl, den_plant)
-    den_cl_in = np.polyadd(den_l_in, num_l_in)
-
-    num_l_out = k_phi * num_l_in
-    den_l_out = np.polymul(np.array([1.0, 0.0], dtype=np.float64), den_cl_in)
+    num_t_rate, den_t_rate = _rate_closed_loop_tf(
+        j_xx, tau_m, td, kw, kiw, kdw, gains.rate.d_cutoff_hz
+    )
+    num_l_out = k_phi * num_t_rate
+    den_l_out = np.polymul(np.array([1.0, 0.0], dtype=np.float64), den_t_rate)
     den_cl_out = np.polyadd(den_l_out, num_l_out)
 
     sys = signal.TransferFunction(num_l_out, den_cl_out)
@@ -241,6 +274,14 @@ def design_rate_gain(
     pm_deg: float = 60.0,
 ) -> tuple[float, float]:
     """Solve eq:pmdelay for crossover wc and eq:Kw for proportional rate gain K_omega."""
+    if not math.isfinite(inertia) or inertia <= 0.0:
+        raise ValueError(f"inertia must be finite and > 0, got {inertia}")
+    if not math.isfinite(tau_m) or tau_m < 0.0:
+        raise ValueError(f"tau_m must be finite and >= 0, got {tau_m}")
+    if not math.isfinite(td) or td < 0.0:
+        raise ValueError(f"td must be finite and >= 0, got {td}")
+    if tau_m == 0.0 and td == 0.0:
+        raise ValueError("At least one of tau_m or td must be positive to solve for crossover")
     if not (0.0 < pm_deg < 90.0):
         raise ValueError(f"pm_deg must be in (0, 90), got {pm_deg}")
     target_lag_rad = math.radians(90.0 - pm_deg)
@@ -258,6 +299,12 @@ def design_rate_gain(
 
 def critical_rate_gain(inertia: float, tau_m: float, td: float) -> tuple[float, float]:
     """Return phase crossover w_pc and ultimate gain K_u where PM = 0 (sec:margins, S7)."""
+    if not math.isfinite(inertia) or inertia <= 0.0:
+        raise ValueError(f"inertia must be finite and > 0, got {inertia}")
+    if not math.isfinite(tau_m) or tau_m < 0.0:
+        raise ValueError(f"tau_m must be finite and >= 0, got {tau_m}")
+    if not math.isfinite(td) or td < 0.0:
+        raise ValueError(f"td must be finite and >= 0, got {td}")
     if tau_m <= 0.0 and td <= 0.0:
         raise ValueError("At least one of tau_m or td must be positive for finite gain margin")
     if td <= 0.0:
@@ -400,8 +447,11 @@ def _interp_crossing(x: np.ndarray, y: np.ndarray, target: float) -> float | Non
 def bode_margins(omega: np.ndarray, l_jw: np.ndarray) -> BodeMargins:
     """Compute gain/phase crossover frequencies and stability margins (sec:margins)."""
     w = np.asarray(omega, dtype=np.float64)
-    mag_db = 20.0 * np.log10(np.abs(l_jw))
-    phase_deg = np.degrees(np.unwrap(np.angle(l_jw)))
+    l_arr = np.asarray(l_jw, dtype=np.complex128)
+    if w.size == 0 or w.size != l_arr.size:
+        raise ValueError("omega and l_jw must be non-empty arrays of equal length")
+    mag_db = 20.0 * np.log10(np.maximum(np.abs(l_arr), 1e-300))
+    phase_deg = np.degrees(np.unwrap(np.angle(l_arr)))
     # Shift unwrapped phase so low-frequency integrator starts near -90 deg
     while phase_deg[0] > 0.0:
         phase_deg -= 360.0
@@ -491,6 +541,9 @@ def plot_pid_terms_from_logs(
     pd_log: Path | str,
     pid_log: Path | str,
     out_path: Path | str,
+    *,
+    angle_ylim: tuple[float, float] | None = None,
+    term_ylim: tuple[float, float] | None = None,
 ) -> Path:
     """Reproduce fig:pid_terms strictly from saved RunArchive logs (degrees labelled)."""
     plt = _configure_matplotlib()
@@ -512,14 +565,24 @@ def plot_pid_terms_from_logs(
 
     t = a_pid.series["t"]
     ax[0].plot(t, np.degrees(a_pid.series["ref"]), color=gray, lw=1.0, ls=":", label="setpoint")
+    ax[0].set_xlabel("time (s)")
+    ax[0].set_ylabel("angle (deg)")
+    if angle_ylim is not None:
+        ax[0].set_ylim(*angle_ylim)
+    else:
+        ax[0].margins(y=0.1)
     dist_idx = np.nonzero(a_pid.series["disturbance"] != 0.0)[0]
     t_dist = float(t[dist_idx[0]]) if dist_idx.size > 0 else None
     if t_dist is not None:
+        y_lo, y_hi = ax[0].get_ylim()
         ax[0].axvline(t_dist, color=gray, lw=0.6)
-        ax[0].text(t_dist + 0.05, 1.0, "disturbance", color=gray, fontsize=7)
-    ax[0].set_xlabel("time (s)")
-    ax[0].set_ylabel("angle (deg)")
-    ax[0].set_ylim(-1, 22)
+        ax[0].text(
+            t_dist + 0.05,
+            y_lo + 0.08 * (y_hi - y_lo),
+            "disturbance",
+            color=gray,
+            fontsize=7,
+        )
     ax[0].legend(
         loc="lower center",
         bbox_to_anchor=(0.5, 1.02),
@@ -535,7 +598,10 @@ def plot_pid_terms_from_logs(
     ax[1].plot(t, np.degrees(a_pid.series["d"]), color=violet, ls=":", label="D term")
     ax[1].set_xlabel("time (s)")
     ax[1].set_ylabel("command contribution (deg/s$^2$)")
-    ax[1].set_ylim(-150, 650)
+    if term_ylim is not None:
+        ax[1].set_ylim(*term_ylim)
+    else:
+        ax[1].margins(y=0.1)
     ax[1].legend(loc="lower center", bbox_to_anchor=(0.5, 1.02), ncol=3, frameon=False, fontsize=7)
     if t_dist is not None:
         ax[1].axvline(t_dist, color=gray, lw=0.6)
@@ -1369,17 +1435,15 @@ def predict_position_step_linear(
 
     if axis in ("x", "y"):
         idx = 0 if axis == "x" else 1
+        rot_idx = 1 if axis == "x" else 0
         j_rot = veh.j_yy if axis == "x" else veh.j_xx
-        kw = gains.rate.kp[1 if axis == "x" else 0]
-        kiw = gains.rate.ki[1 if axis == "x" else 0] if include_rate_integrator else 0.0
-        k_att = gains.attitude.kp[1 if axis == "x" else 0]
+        kw = gains.rate.kp[rot_idx]
+        kiw = gains.rate.ki[rot_idx] if include_rate_integrator else 0.0
+        kdw = gains.rate.kd[rot_idx]
+        k_att = gains.attitude.kp[rot_idx]
 
-        den_p = np.polymul(np.array([j_rot * veh.tau_m, j_rot, 0.0]), den_d)
-        num_c = np.array([kw, kiw]) if kiw > 0.0 else np.array([kw])
-        den_c = np.array([1.0, 0.0]) if kiw > 0.0 else np.array([1.0])
-        num_t_rate, den_t_rate = _closed_loop_tf(
-            np.polymul(num_c, num_d),
-            np.polymul(den_c, den_p),
+        num_t_rate, den_t_rate = _rate_closed_loop_tf(
+            j_rot, veh.tau_m, td, kw, kiw, kdw, gains.rate.d_cutoff_hz
         )
         num_t_att, den_t_att = _closed_loop_tf(
             k_att * num_t_rate,
@@ -1462,7 +1526,7 @@ def compare_log_with_linear(
     params: Params,
     *,
     kind: str,
-    include_rate_integrator: bool = True,
+    include_rate_integrator: bool | None = None,
     axis: str = "x",
     gust_fraction: float = 0.10,
     gust_time: float = 5.0,
@@ -1471,42 +1535,60 @@ def compare_log_with_linear(
     arch = load_archive(log_path)
     t = arch.series["t"]
     t_end = float(t[-1])
+    use_rate_i = (
+        bool(arch.metadata.get("controller", {}).get("enable_rate_integrator", True))
+        if include_rate_integrator is None
+        else bool(include_rate_integrator)
+    )
 
     if kind == "roll_step":
         sim_rad = np.array([quat_to_euler(q)[0] for q in arch.series["q"]], dtype=np.float64)
         ref_rad = np.array([quat_to_euler(q)[0] for q in arch.series["q_ref"]], dtype=np.float64)
+        step_idx = np.where(np.abs(ref_rad - ref_rad[0]) > 1e-9)[0]
+        t_step = float(t[step_idx[0]]) if step_idx.size > 0 else 0.0
         target_rad = float(ref_rad[-1])
         t_lin, y_unit, _ = predict_roll_step_linear(
             params,
-            t_end=t_end,
+            t_end=max(t_end - t_step, 1e-6),
             n_points=max(2001, t.size),
-            include_rate_integrator=include_rate_integrator,
+            include_rate_integrator=use_rate_i,
             latency_s=float(arch.metadata.get("latency_s", params.rates.latency_s)),
         )
-        pred_rad = target_rad * np.interp(t, t_lin, y_unit)
+        pred_rad = np.where(
+            t >= t_step,
+            target_rad * np.interp(np.maximum(t - t_step, 0.0), t_lin, y_unit),
+            float(sim_rad[0]),
+        )
         sim = np.degrees(sim_rad)
         pred = np.degrees(pred_rad)
         target_deg = math.degrees(target_rad)
-        sim_m = measure_step_metrics(t, sim, target=target_deg)
-        pred_m = measure_step_metrics(t, pred, target=target_deg)
+        sim_m = measure_step_metrics(t, sim, target=target_deg, t_step=t_step)
+        pred_m = measure_step_metrics(t, pred, target=target_deg, t_step=t_step)
         unit_label = "deg"
         ylabel = "roll angle (deg)"
     elif kind == "position_step":
         idx = {"x": 0, "y": 1, "z": 2}[axis]
         p0 = float(arch.series["p"][0, idx])
-        target = float(arch.series["p_ref"][-1, idx] - p0)
+        p_ref_axis = arch.series["p_ref"][:, idx]
+        step_idx = np.where(np.abs(p_ref_axis - p_ref_axis[0]) > 1e-9)[0]
+        t_step = float(t[step_idx[0]]) if step_idx.size > 0 else 0.0
+        target = float(p_ref_axis[-1] - p0)
         sim = arch.series["p"][:, idx] - p0
         t_lin, y_unit, _ = predict_position_step_linear(
             params,
             axis=axis,
-            t_end=t_end,
+            t_end=max(t_end - t_step, 1e-6),
             n_points=max(2001, t.size),
-            include_rate_integrator=include_rate_integrator,
+            include_rate_integrator=use_rate_i,
             latency_s=float(arch.metadata.get("latency_s", params.rates.latency_s)),
         )
-        pred = target * np.interp(t, t_lin, y_unit)
-        sim_m = measure_step_metrics(t, sim, target=target)
-        pred_m = measure_step_metrics(t, pred, target=target)
+        pred = np.where(
+            t >= t_step,
+            target * np.interp(np.maximum(t - t_step, 0.0), t_lin, y_unit),
+            0.0,
+        )
+        sim_m = measure_step_metrics(t, sim, target=target, t_step=t_step)
+        pred_m = measure_step_metrics(t, pred, target=target, t_step=t_step)
         unit_label = "m"
         ylabel = f"{axis} displacement (m)"
     elif kind == "lateral_gust":
@@ -1548,7 +1630,7 @@ def plot_comparison_from_log(
     out_path: Path | str,
     *,
     kind: str,
-    include_rate_integrator: bool = True,
+    include_rate_integrator: bool | None = None,
     axis: str = "x",
     gust_fraction: float = 0.10,
     gust_time: float = 5.0,

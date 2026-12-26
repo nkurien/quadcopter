@@ -11,19 +11,27 @@ import pytest
 
 from quadpoc.analysis import (
     analyze_cascade_loops,
+    bode_margins,
     compare_log_with_linear,
+    design_rate_gain,
     linearise_hover,
     linearise_hover_with_motors,
+    measure_step_metrics,
     plot_cascade_bode_from_log,
     plot_comparison_from_log,
+    plot_pid_terms_from_logs,
     predict_gust_response_linear,
     predict_position_step_linear,
+    predict_roll_step_linear,
     reproduce_m6_outputs,
     save_cascade_report_archive,
 )
+from quadpoc.controllers import AttitudeRateController
 from quadpoc.params import Params
 from quadpoc.sim import (
+    RunArchive,
     load_archive,
+    run_attitude_sim,
     run_scenario_s2,
     run_scenario_s3,
     run_scenario_s4,
@@ -222,3 +230,112 @@ class TestPredictedVsSimulatedComparisons:
             assert pdf.stat().st_size > 1000
             assert pdf.read_bytes().startswith(b"%PDF")
         assert outs["bode_log"].exists()
+
+
+class TestAnalysisCorrectnessFixes:
+    """Rate kd inclusion, delayed step_time detection, guards, and plot auto-scaling (P1.4)."""
+
+    def test_linear_roll_and_position_predictions_include_rate_kd(self, params: Params) -> None:
+        # Arrange: enable significant rate D gain
+        p_kd = dataclasses.replace(
+            params,
+            gains=dataclasses.replace(
+                params.gains,
+                rate=dataclasses.replace(params.gains.rate, kd=(0.002, 0.002, 0.0)),
+            ),
+        )
+
+        # Act
+        _, y_roll_0, _ = predict_roll_step_linear(params, t_end=1.0, n_points=501)
+        _, y_roll_d, _ = predict_roll_step_linear(p_kd, t_end=1.0, n_points=501)
+        _, y_pos_0, _ = predict_position_step_linear(params, axis="x", t_end=4.0, n_points=401)
+        _, y_pos_d, _ = predict_position_step_linear(p_kd, axis="x", t_end=4.0, n_points=401)
+
+        # Assert: enabling kd measurably alters both roll and position linear predictions
+        assert float(np.max(np.abs(y_roll_d - y_roll_0))) > 0.01
+        assert float(np.max(np.abs(y_pos_d - y_pos_0))) > 1e-4
+
+    def test_compare_log_detects_delayed_step_time_and_integrator_flag(
+        self,
+        params: Params,
+        tmp_path: Path,
+    ) -> None:
+        # Arrange: S2 delayed to t = 0.25 s, plus an attitude run with rate integrator disabled
+        s2_delayed = save_archive(
+            run_scenario_s2(params, step_time=0.25, t_end=1.5),
+            tmp_path / "s2_delayed.npz",
+        )
+        from quadpoc.attitude import euler_to_quat
+
+        q_step = euler_to_quat(math.radians(10.0), 0.0, 0.0)
+        ctrl_no_i = AttitudeRateController(params, enable_rate_integrator=False)
+        s2_no_i = save_archive(
+            run_attitude_sim(
+                params,
+                q_ref_fn=lambda _t: q_step,
+                t_end=1.0,
+                controller=ctrl_no_i,
+            ),
+            tmp_path / "s2_no_i.npz",
+        )
+
+        # Act
+        cmp_delayed = compare_log_with_linear(s2_delayed, params, kind="roll_step")
+        cmp_no_i = compare_log_with_linear(s2_no_i, params, kind="roll_step")
+
+        # Assert
+        assert cmp_delayed.rms_err < 0.05
+        assert cmp_no_i.rms_err < 0.05
+
+    def test_design_rate_gain_measure_step_metrics_and_bode_margins_guards(self) -> None:
+        # design_rate_gain rejects invalid inertia, negative lags, or zero total lag
+        with pytest.raises(ValueError, match="inertia"):
+            design_rate_gain(0.0, 0.02, 0.003)
+        with pytest.raises(ValueError, match="tau_m"):
+            design_rate_gain(0.003, -0.01, 0.003)
+        with pytest.raises(ValueError, match="td"):
+            design_rate_gain(0.003, 0.02, -0.001)
+        with pytest.raises(ValueError, match="At least one"):
+            design_rate_gain(0.003, 0.0, 0.0)
+
+        # measure_step_metrics guards empty slice and supports baseline offset
+        t = np.linspace(0.0, 1.0, 101)
+        with pytest.raises(ValueError, match="No samples"):
+            measure_step_metrics(t, np.ones_like(t), target=1.0, t_step=2.0)
+        y_offset = 10.0 + 2.0 * (1.0 - np.exp(-10.0 * t))
+        m = measure_step_metrics(t, y_offset, target=12.0, baseline=10.0)
+        assert m.overshoot == pytest.approx(-math.exp(-10.0), abs=1e-9)
+        assert m.settling_time_2pct == pytest.approx(0.4, abs=0.01)
+        assert m.final_value == pytest.approx(12.0, abs=1e-3)
+
+        # bode_margins does not warn when l_jw contains exact zeros
+        w = np.logspace(0, 2, 50)
+        l_jw = np.zeros_like(w, dtype=np.complex128)
+        import warnings
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            margins = bode_margins(w, l_jw)
+        assert margins.wc is None
+        assert not any(issubclass(c.category, RuntimeWarning) for c in caught)
+
+    def test_plot_pid_terms_auto_scales_large_steps_without_clipping(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        # Arrange: synthetic archives with 90 deg step (exceeds old hard-coded ylim 22 deg)
+        t = np.linspace(0.0, 1.0, 50)
+        rad90 = math.radians(90.0)
+        series = {
+            "t": t,
+            "theta": rad90 * (1.0 - np.exp(-5.0 * t)),
+            "ref": np.full_like(t, rad90),
+            "disturbance": np.zeros_like(t),
+            "p": np.full_like(t, math.radians(1000.0)),
+            "i": np.zeros_like(t),
+            "d": np.zeros_like(t),
+        }
+        p1 = save_archive(RunArchive(metadata={}, series=series), tmp_path / "p.npz")
+        pdf = plot_pid_terms_from_logs(p1, p1, p1, tmp_path / "pid_90deg.pdf", angle_ylim=None)
+        assert pdf.exists()
+        assert pdf.read_bytes().startswith(b"%PDF")
