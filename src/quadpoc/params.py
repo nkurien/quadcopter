@@ -11,6 +11,7 @@ Implements the parameter tables from the theory document:
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+from importlib import resources
 import math
 from pathlib import Path
 from typing import Any
@@ -499,15 +500,26 @@ class Params:
         return asdict(self)
 
 
+def _read_yaml_text(path: Path | str | None) -> str:
+    if path is not None:
+        return Path(path).read_text(encoding="utf-8")
+    if DEFAULT_CONFIG_PATH.is_file():
+        return DEFAULT_CONFIG_PATH.read_text(encoding="utf-8")
+    packaged = resources.files("quadpoc").joinpath("data", "vehicle.yaml")
+    if packaged.is_file():
+        return packaged.read_text(encoding="utf-8")
+    raise FileNotFoundError(
+        f"Default config not found at {DEFAULT_CONFIG_PATH} or packaged quadpoc/data/vehicle.yaml"
+    )
+
+
 def load_params(path: Path | str | None = None) -> Params:
     """Load parameters from YAML config file into typed immutable dataclasses."""
-    cfg_path = DEFAULT_CONFIG_PATH if path is None else Path(path)
-    with cfg_path.open("r", encoding="utf-8") as fh:
-        raw = _check_keys(
-            yaml.safe_load(fh),
-            "config",
-            {"vehicle", "gains", "rates", "sensors", "estimator", "one_axis", "scenarios"},
-        )
+    raw = _check_keys(
+        yaml.safe_load(_read_yaml_text(path)),
+        "config",
+        {"vehicle", "gains", "rates", "sensors", "estimator", "one_axis", "scenarios"},
+    )
 
     v = _check_keys(
         raw["vehicle"],

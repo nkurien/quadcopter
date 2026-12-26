@@ -181,3 +181,40 @@ class TestStrictConfigValidation:
             np.zeros(3), 0.0, vehicle, min_specific_force_g=0.1
         )
         assert thrust == pytest.approx(vehicle.hover_thrust)
+
+    def test_load_params_falls_back_to_packaged_resource_when_repo_config_absent(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import quadpoc.params as params_mod
+
+        # Simulate non-editable wheel install where repo-root configs/vehicle.yaml does not exist
+        packaged_dir = tmp_path / "pkg"
+        (packaged_dir / "data").mkdir(parents=True)
+        (packaged_dir / "data" / "vehicle.yaml").write_text(
+            DEFAULT_CONFIG_PATH.read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(
+            params_mod, "DEFAULT_CONFIG_PATH", tmp_path / "missing" / "vehicle.yaml"
+        )
+        monkeypatch.setattr(params_mod.resources, "files", lambda _pkg: packaged_dir)
+
+        loaded = params_mod.load_params()
+        assert loaded.vehicle.mass == pytest.approx(0.50)
+
+    def test_pyproject_force_includes_vehicle_yaml_in_wheel(self) -> None:
+        import tomllib
+
+        pyproject = DEFAULT_CONFIG_PATH.parents[1] / "pyproject.toml"
+        data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+        force_inc = (
+            data.get("tool", {})
+            .get("hatch", {})
+            .get("build", {})
+            .get("targets", {})
+            .get("wheel", {})
+            .get("force-include", {})
+        )
+        assert force_inc.get("configs/vehicle.yaml") == "quadpoc/data/vehicle.yaml"
