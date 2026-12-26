@@ -303,16 +303,17 @@ class KinematicAccelTracker:
 
     def decay(self, dt: float) -> None:
         """Decay stale acceleration estimate toward zero during position dropout."""
-        if not self._has_sample or dt <= 0.0:
+        if dt <= 0.0:
             return
         self._time_since_update += float(dt)
         if self._time_since_update > self.timeout_s:
             self.position_lost = True
-            if self.decay_tau_s > 0.0:
-                scale = 1.0 / (1.0 + float(dt) / self.decay_tau_s)
-                self.x[:, 2] *= scale
-            else:
-                self.x[:, 2] = 0.0
+            if self._has_sample:
+                if self.decay_tau_s > 0.0:
+                    scale = 1.0 / (1.0 + float(dt) / self.decay_tau_s)
+                    self.x[:, 2] *= scale
+                else:
+                    self.x[:, 2] = 0.0
 
     def update(self, pos_meas: np.ndarray, t: float, default_dt: float) -> np.ndarray:
         """Update kinematic state with a new world-frame position sample."""
@@ -530,17 +531,14 @@ class MahonyEstimator:
         self.fault_latched = False
         self.fault_count = 0
         self.aux_fault_count = 0
+        self._pos_age_s = 0.0
+        self.position_lost = False
         self._last_est = StateEstimate(
             p=np.zeros(3, dtype=np.float64),
             v=np.zeros(3, dtype=np.float64),
             q=self.q.copy(),
             omega=np.zeros(3, dtype=np.float64),
         )
-
-    @property
-    def position_lost(self) -> bool:
-        """True when external position aiding has timed out after a previous valid fix."""
-        return self.accel_tracker.position_lost
 
     def reset(self, initial_state: RigidBodyState | None = None) -> None:
         self.bias = np.zeros(3, dtype=np.float64)
@@ -549,6 +547,8 @@ class MahonyEstimator:
         self.fault_latched = False
         self.fault_count = 0
         self.aux_fault_count = 0
+        self._pos_age_s = 0.0
+        self.position_lost = False
         if initial_state is None:
             self.q = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64)
             self.accel_tracker.reset()
@@ -589,10 +589,16 @@ class MahonyEstimator:
         g = self.params.vehicle.gravity
         R_hat = quat_to_R(self.q)
 
-        if self.use_pos_aiding:
-            if pos_meas is not None:
+        if pos_meas is not None:
+            self._pos_age_s = 0.0
+            self.position_lost = False
+            if self.use_pos_aiding:
                 self.accel_tracker.update(pos_meas, meas.t, self.params.rates.dt_position)
-            else:
+        else:
+            self._pos_age_s += dt
+            if self._pos_age_s > self.params.estimator.pos_aiding_timeout_s:
+                self.position_lost = True
+            if self.use_pos_aiding:
                 self.accel_tracker.decay(dt)
         a_ext = self.accel_tracker.accel if self.use_pos_aiding else np.zeros(3, dtype=np.float64)
 
@@ -700,17 +706,14 @@ class ComplementaryKFEstimator:
         self.fault_latched = False
         self.fault_count = 0
         self.aux_fault_count = 0
+        self._pos_age_s = 0.0
+        self.position_lost = False
         self._last_est = StateEstimate(
             p=np.zeros(3, dtype=np.float64),
             v=np.zeros(3, dtype=np.float64),
             q=np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64),
             omega=np.zeros(3, dtype=np.float64),
         )
-
-    @property
-    def position_lost(self) -> bool:
-        """True when external position aiding has timed out after a previous valid fix."""
-        return self.accel_tracker.position_lost
 
     @property
     def bias(self) -> np.ndarray:
@@ -723,6 +726,8 @@ class ComplementaryKFEstimator:
         self.fault_latched = False
         self.fault_count = 0
         self.aux_fault_count = 0
+        self._pos_age_s = 0.0
+        self.position_lost = False
         if initial_state is None:
             self.roll_kf.reset(0.0, 0.0)
             self.pitch_kf.reset(0.0, 0.0)
@@ -764,10 +769,16 @@ class ComplementaryKFEstimator:
         yaw_meas, pos_meas, vel_meas, aux_faults = _sanitize_aux_measurements(meas)
         self.aux_fault_count += aux_faults
 
-        if self.use_pos_aiding:
-            if pos_meas is not None:
+        if pos_meas is not None:
+            self._pos_age_s = 0.0
+            self.position_lost = False
+            if self.use_pos_aiding:
                 self.accel_tracker.update(pos_meas, meas.t, self.params.rates.dt_position)
-            else:
+        else:
+            self._pos_age_s += dt
+            if self._pos_age_s > self.params.estimator.pos_aiding_timeout_s:
+                self.position_lost = True
+            if self.use_pos_aiding:
                 self.accel_tracker.decay(dt)
         q_prev = euler_to_quat(self.roll_kf.angle, self.pitch_kf.angle, self.yaw)
         a_ext = self.accel_tracker.accel if self.use_pos_aiding else np.zeros(3, dtype=np.float64)

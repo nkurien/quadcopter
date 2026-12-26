@@ -263,6 +263,27 @@ void test_mahony_position_dropout_recovery() {
     rec_meas.pos = quadpoc::Vec3{0.0f, 0.0f, 0.0f};
     est.update(rec_meas, 0.001f);
     check(!est.position_lost, "position_lost flag cleared on valid pos");
+
+    // position_lost must also raise when position never arrives, with aiding on or off
+    for (bool aiding : {true, false}) {
+        quadpoc::MahonyEstimator e_never(p, aiding);
+        e_never.reset({0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f, 0.0f});
+        for (int k = 0; k < 60; ++k) {
+            quadpoc::SensorMeasurement m{};
+            m.t = static_cast<float>(k) * 0.001f;
+            m.accel = {0.0f, 0.0f, p.vehicle.gravity};
+            m.yaw = 0.0f;
+            e_never.update(m, 0.001f);
+        }
+        check(e_never.position_lost, "position_lost raises when pos never arrives");
+        quadpoc::SensorMeasurement m_ok{};
+        m_ok.t = 0.06f;
+        m_ok.accel = {0.0f, 0.0f, p.vehicle.gravity};
+        m_ok.yaw = 0.0f;
+        m_ok.pos = quadpoc::Vec3{0.0f, 0.0f, 0.0f};
+        e_never.update(m_ok, 0.001f);
+        check(!e_never.position_lost, "position_lost clears on valid pos");
+    }
 }
 
 void test_fault_guards_nan_zero_dt_and_zero_kf_variance() {

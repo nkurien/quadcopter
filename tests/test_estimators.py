@@ -414,6 +414,48 @@ class TestPositionAidingDropout:
         )
         assert not est.position_lost
 
+    @pytest.mark.parametrize("estimator_kind", ["mahony", "kf"])
+    @pytest.mark.parametrize("use_pos_aiding", [True, False])
+    def test_position_lost_raises_when_position_never_arrives_or_aiding_is_off(
+        self,
+        params: Params,
+        estimator_kind: str,
+        use_pos_aiding: bool,
+    ) -> None:
+        est = (
+            MahonyEstimator(params, use_pos_aiding=use_pos_aiding)
+            if estimator_kind == "mahony"
+            else ComplementaryKFEstimator(params, use_pos_aiding=use_pos_aiding)
+        )
+        est.reset(RigidBodyState.hover())
+
+        # 60 ms without any position fix (> 50 ms timeout) must raise position_lost
+        for k in range(60):
+            est.update(
+                SensorMeasurement(
+                    t=k * 0.001,
+                    gyro=np.zeros(3),
+                    accel=np.array([0.0, 0.0, params.vehicle.gravity]),
+                    yaw=0.0,
+                    pos=None,
+                ),
+                0.001,
+            )
+        assert est.position_lost
+
+        # Receiving a valid position sample clears position_lost even with pos aiding off
+        est.update(
+            SensorMeasurement(
+                t=0.06,
+                gyro=np.zeros(3),
+                accel=np.array([0.0, 0.0, params.vehicle.gravity]),
+                yaw=0.0,
+                pos=np.zeros(3),
+            ),
+            0.001,
+        )
+        assert not est.position_lost
+
     @pytest.mark.parametrize("seed", [1, 3])
     def test_mahony_permanent_dropout_during_5m_step_does_not_flip(
         self,

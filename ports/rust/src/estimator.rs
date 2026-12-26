@@ -236,20 +236,22 @@ impl KinematicAccelTracker {
 
     /// Decay stale manoeuvre acceleration toward zero during position dropout.
     pub fn decay(&mut self, dt: f32) {
-        if !self.has_sample || dt <= 0.0 {
+        if dt <= 0.0 {
             return;
         }
         self.time_since_update += dt;
         if self.time_since_update > self.timeout_s {
             self.position_lost = true;
-            if self.decay_tau_s > 0.0 {
-                let scale = 1.0 / (1.0 + dt / self.decay_tau_s);
-                for axis in &mut self.x {
-                    axis[2] *= scale;
-                }
-            } else {
-                for axis in &mut self.x {
-                    axis[2] = 0.0;
+            if self.has_sample {
+                if self.decay_tau_s > 0.0 {
+                    let scale = 1.0 / (1.0 + dt / self.decay_tau_s);
+                    for axis in &mut self.x {
+                        axis[2] *= scale;
+                    }
+                } else {
+                    for axis in &mut self.x {
+                        axis[2] = 0.0;
+                    }
                 }
             }
         }
@@ -352,6 +354,7 @@ pub struct MahonyEstimator {
     pub fault_latched: bool,
     pub fault_count: u32,
     pub aux_fault_count: u32,
+    pub pos_age_s: f32,
     pub position_lost: bool,
 }
 
@@ -380,6 +383,7 @@ impl MahonyEstimator {
             fault_latched: false,
             fault_count: 0,
             aux_fault_count: 0,
+            pos_age_s: 0.0,
             position_lost: false,
         }
     }
@@ -400,6 +404,7 @@ impl MahonyEstimator {
         self.fault_latched = false;
         self.fault_count = 0;
         self.aux_fault_count = 0;
+        self.pos_age_s = 0.0;
         self.position_lost = false;
     }
 
@@ -427,14 +432,21 @@ impl MahonyEstimator {
         let ep = self.params.estimator;
         let r_hat = quat_to_r(self.q);
 
-        if self.use_pos_aiding {
-            if let Some(pos) = pos_meas_opt {
+        if let Some(pos) = pos_meas_opt {
+            self.pos_age_s = 0.0;
+            self.position_lost = false;
+            if self.use_pos_aiding {
                 self.accel_tracker
                     .update(pos, meas.t, self.params.rates.dt_position);
-            } else {
+            }
+        } else {
+            self.pos_age_s += dt;
+            if self.pos_age_s > ep.pos_aiding_timeout_s {
+                self.position_lost = true;
+            }
+            if self.use_pos_aiding {
                 self.accel_tracker.decay(dt);
             }
-            self.position_lost = self.accel_tracker.position_lost;
         }
         let a_ext = if self.use_pos_aiding {
             self.accel_tracker.accel()

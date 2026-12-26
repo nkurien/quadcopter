@@ -182,20 +182,22 @@ public:
     Vec3 accel() const noexcept { return {x[0][2], x[1][2], x[2][2]}; }
 
     void decay(float dt) noexcept {
-        if (!has_sample || dt <= 0.0f) {
+        if (dt <= 0.0f) {
             return;
         }
         time_since_update += dt;
         if (time_since_update > timeout_s) {
             position_lost = true;
-            if (decay_tau_s > 0.0f) {
-                const float scale = 1.0f / (1.0f + dt / decay_tau_s);
-                for (std::size_t i = 0; i < 3; ++i) {
-                    x[i][2] *= scale;
-                }
-            } else {
-                for (std::size_t i = 0; i < 3; ++i) {
-                    x[i][2] = 0.0f;
+            if (has_sample) {
+                if (decay_tau_s > 0.0f) {
+                    const float scale = 1.0f / (1.0f + dt / decay_tau_s);
+                    for (std::size_t i = 0; i < 3; ++i) {
+                        x[i][2] *= scale;
+                    }
+                } else {
+                    for (std::size_t i = 0; i < 3; ++i) {
+                        x[i][2] = 0.0f;
+                    }
                 }
             }
         }
@@ -286,6 +288,7 @@ public:
     bool fault_latched{false};
     std::uint32_t fault_count{0};
     std::uint32_t aux_fault_count{0};
+    float pos_age_s{0.0f};
     bool position_lost{false};
 
     explicit MahonyEstimator(const Params& p, bool pos_aiding = true) noexcept
@@ -314,6 +317,7 @@ public:
         fault_latched = false;
         fault_count = 0;
         aux_fault_count = 0;
+        pos_age_s = 0.0f;
         position_lost = false;
     }
 
@@ -359,13 +363,20 @@ public:
         const EstimatorParams& ep = params.estimator;
         const Mat3 r_hat = quat_to_r(q);
 
-        if (use_pos_aiding) {
-            if (pos_meas.has_value()) {
+        if (pos_meas.has_value()) {
+            pos_age_s = 0.0f;
+            position_lost = false;
+            if (use_pos_aiding) {
                 accel_tracker.update(*pos_meas, meas.t, params.rates.dt_position);
-            } else {
+            }
+        } else {
+            pos_age_s += dt;
+            if (pos_age_s > ep.pos_aiding_timeout_s) {
+                position_lost = true;
+            }
+            if (use_pos_aiding) {
                 accel_tracker.decay(dt);
             }
-            position_lost = accel_tracker.position_lost;
         }
         const Vec3 a_ext = use_pos_aiding ? accel_tracker.accel() : Vec3{0.0f, 0.0f, 0.0f};
 

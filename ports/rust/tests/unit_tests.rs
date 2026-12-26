@@ -353,6 +353,44 @@ fn mahony_decays_a_ext_on_position_dropout() {
         !est.position_lost,
         "position_lost flag must clear on valid pos"
     );
+
+    // position_lost must also raise if position never arrives, with aiding on or off
+    for aiding in [true, false] {
+        let mut e_never = MahonyEstimator::new(p, aiding);
+        e_never.reset([0.0; 3], [0.0; 3], [1.0, 0.0, 0.0, 0.0]);
+        for k in 0..60 {
+            e_never.update(
+                &SensorMeasurement {
+                    t: (k as f32) * 0.001,
+                    gyro: [0.0; 3],
+                    accel: [0.0, 0.0, p.vehicle.gravity],
+                    yaw: Some(0.0),
+                    pos: None,
+                    vel: None,
+                },
+                0.001,
+            );
+        }
+        assert!(
+            e_never.position_lost,
+            "position_lost must raise when pos never arrives (aiding={aiding})"
+        );
+        e_never.update(
+            &SensorMeasurement {
+                t: 0.06,
+                gyro: [0.0; 3],
+                accel: [0.0, 0.0, p.vehicle.gravity],
+                yaw: Some(0.0),
+                pos: Some([0.0; 3]),
+                vel: None,
+            },
+            0.001,
+        );
+        assert!(
+            !e_never.position_lost,
+            "position_lost must clear on valid pos (aiding={aiding})"
+        );
+    }
 }
 
 #[test]
