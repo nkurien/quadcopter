@@ -475,9 +475,19 @@ def thrust_vector_to_attitude(
 
     # Ensure positive upward specific force so z_B_des stays well-defined
     if min_specific_force_g is None:
-        floor_g = params.gains.position.min_specific_force_g if isinstance(params, Params) else 0.1
+        if not isinstance(params, Params):
+            raise ValueError(
+                "min_specific_force_g must be provided explicitly when passing VehicleParams"
+            )
+        floor_g = params.gains.position.min_specific_force_g
     else:
         floor_g = float(min_specific_force_g)
+    if not math.isfinite(floor_g) or floor_g <= 0.0:
+        raise ValueError(f"min_specific_force_g must be finite and > 0, got {floor_g}")
+    if max_tilt_rad is not None and (
+        not math.isfinite(max_tilt_rad) or max_tilt_rad < 0.0 or max_tilt_rad >= 0.5 * math.pi
+    ):
+        raise ValueError(f"max_tilt_rad must be in [0, pi/2), got {max_tilt_rad}")
     az_plus_g = max(float(a_vec[2]) + g, floor_g * g)
     ax, ay = float(a_vec[0]), float(a_vec[1])
     if max_tilt_rad is not None and max_tilt_rad > 0.0:
