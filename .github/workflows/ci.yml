@@ -13,10 +13,11 @@ jobs:
       - uses: astral-sh/setup-uv@v7
         with:
           python-version: "3.12"
-      - run: uv pip install --system -e ".[analysis,dev]"
-      - run: ruff check src tests
-      - run: ruff format --check src tests
-      - run: pytest -v
+      - run: uv venv --python 3.12
+      - run: uv pip install -e ".[analysis,dev]"
+      - run: .venv/bin/ruff check src tests
+      - run: .venv/bin/ruff format --check src tests
+      - run: .venv/bin/pytest -v
 
   rust:
     runs-on: ubuntu-latest
